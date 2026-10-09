@@ -1,0 +1,295 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+:root {
+  --bg-dark: #0a0f1d;
+  --bg-card: #0f172a;
+  --bg-sidebar: #070b14;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --cyan-accent: #06b6d4;
+  --emerald-accent: #10b981;
+  --rose-accent: #f43f5e;
+  --amber-accent: #f59e0b;
+  --purple-accent: #a855f7;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  background-color: var(--bg-dark);
+  color: #f1f5f9;
+  overflow: hidden;
+}
+
+.font-mono {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0a0f1d;
+}
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Tactical Radar Grid Background for Map Container */
+.leaflet-container {
+  background-color: #080d1a !important;
+  background-image: 
+    linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px) !important;
+  background-size: 32px 32px !important;
+  font-family: inherit;
+}
+
+/* Improved popup styling with generous width */
+.leaflet-popup-content-wrapper {
+  background: #0f172a !important;
+  color: #f1f5f9 !important;
+  border: 1px solid rgba(56, 189, 248, 0.4) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 15px 35px rgba(0, 0, 0, 0.8) !important;
+}
+
+.leaflet-popup-content {
+  min-width: 230px !important;
+  margin: 12px 14px !important;
+  line-height: 1.45 !important;
+}
+
+.leaflet-popup-tip {
+  background: #0f172a !important;
+}
+
+/* Custom Map Marker Styling for Leaflet */
+.custom-infra-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  width: 32px !important;
+  height: 32px !important;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: white;
+  box-shadow: 0 0 14px rgba(0, 0, 0, 0.7);
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+}
+
+.custom-infra-marker:hover {
+  transform: scale(1.25);
+  z-index: 1000 !important;
+}
+
+/* Status variants */
+.marker-operational {
+  border: 2px solid #10b981;
+  background: rgba(16, 185, 129, 0.9);
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.5);
+}
+
+.marker-at_risk {
+  border: 2px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.95);
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.7);
+  animation: pulse-marker-amber 1.8s infinite;
+}
+
+.marker-disrupted {
+  border: 2.5px solid #f43f5e;
+  background: rgba(244, 63, 94, 0.95);
+  box-shadow: 0 0 22px rgba(244, 63, 94, 0.9);
+  animation: pulse-marker-red 1.2s infinite;
+}
+
+@keyframes pulse-marker-red {
+  0%, 100% { box-shadow: 0 0 8px rgba(244, 63, 94, 0.6); }
+  50% { box-shadow: 0 0 24px rgba(244, 63, 94, 1); transform: scale(1.1); }
+}
+
+@keyframes pulse-marker-amber {
+  0%, 100% { box-shadow: 0 0 6px rgba(245, 158, 11, 0.4); }
+  50% { box-shadow: 0 0 18px rgba(245, 158, 11, 0.8); }
+}
+
+/* Glassmorphism panels */
+.glass-panel {
+  background: rgba(15, 23, 42, 0.75);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.glass-nav-active {
+  background: rgba(6, 182, 212, 0.12);
+  color: #38bdf8;
+  border-left: 3px solid #06b6d4;
+}
+
+/* Sector badges */
+.badge-pwr { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+.badge-wtr { background: rgba(6, 182, 212, 0.15); color: #38bdf8; border: 1px solid rgba(6, 182, 212, 0.3); }
+.badge-med { background: rgba(244, 63, 94, 0.15); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.3); }
+.badge-tel { background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3); }
+.badge-trn { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+
+/* Graph Node Card Styling */
+.graph-node-card {
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease, filter 0.2s ease;
+}
+.graph-node-card:hover {
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.45));
+}
+.graph-node-card.selected-node rect.node-card-bg {
+  stroke: #38bdf8 !important;
+  stroke-width: 2px !important;
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.6));
+}
+
+/* Edge animation for broken feeder */
+@keyframes dash-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+.edge-broken-animated {
+  animation: dash-flow 1s linear infinite;
+}
+
+.edge-highlighted {
+  stroke: #38bdf8 !important;
+  stroke-width: 3px !important;
+  opacity: 1 !important;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.7));
+}
+.edge-dimmed {
+  opacity: 0.12 !important;
+}
+.node-dimmed {
+  opacity: 0.25 !important;
+}
+
+/* Workflow Stage Status Badges */
+.badge-status-completed {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+.badge-status-running {
+  background: rgba(6, 182, 212, 0.15);
+  color: #22d3ee;
+  border: 1px solid rgba(6, 182, 212, 0.4);
+}
+.badge-status-ready {
+  background: rgba(148, 163, 184, 0.15);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.badge-status-pending {
+  background: rgba(71, 85, 105, 0.15);
+  color: #64748b;
+  border: 1px solid rgba(71, 85, 105, 0.25);
+}
+.badge-status-failed {
+  background: rgba(244, 63, 94, 0.15);
+  color: #fb7185;
+  border: 1px solid rgba(244, 63, 94, 0.4);
+}
+
+/* Modal styling */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(3, 7, 18, 0.85);
+  backdrop-filter: blur(8px);
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.modal-backdrop.hidden {
+  display: none !important;
+}
+
+/* Toast container */
+#toastContainer {
+  position: fixed;
+  bottom: 1.5rem;
+  right: 1.5rem;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+.toast-msg {
+  pointer-events: auto;
+  min-width: 320px;
+  max-width: 440px;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.7);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  animation: toast-slide-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes toast-slide-in {
+  from {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+/* Keyboard Accessibility Focus Rings */
+tr.keyboard-focusable:focus-visible,
+tr[tabindex="0"]:focus-visible {
+  outline: 2px solid #06b6d4 !important;
+  outline-offset: -2px;
+  background-color: rgba(6, 182, 212, 0.15) !important;
+}
+.graph-node-card:focus-visible {
+  outline: none;
+}
+.graph-node-card:focus-visible rect.node-card-bg {
+  stroke: #38bdf8 !important;
+  stroke-width: 3px !important;
+  filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.95)) !important;
+}
+button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible {
+  outline: 2px solid #06b6d4 !important;
+  outline-offset: 2px;
+}
+
+/* Fallback Tactical Canvas for Map when Leaflet is unavailable */
+.map-fallback-canvas {
+  width: 100%;
+  height: 100%;
+  background-color: #070d1a;
+  background-image: 
+    linear-gradient(rgba(56, 189, 248, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 1px, transparent 1px);
+  background-size: 28px 28px;
+  position: relative;
+  overflow: hidden;
+}
