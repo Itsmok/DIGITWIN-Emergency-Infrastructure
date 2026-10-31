@@ -10,6 +10,7 @@ Serves:
 
 import os
 import sys
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -20,13 +21,25 @@ from app.database import init_db, db_seed_if_empty
 from app.seed_data import SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS
 from app.routers import assets, simulation, optimizer, export
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initializes the database schema and seeds municipal demonstration data on boot."""
+    try:
+        init_db()
+        db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
+        print("DIGITWIN Engine initialized: Database and demonstration assets ready.")
+    except Exception as e:
+        print(f"Warning during startup database initialization: {e}")
+    yield
+
 # Initialize FastAPI application
 app = FastAPI(
     title="DIGITWIN: Emergency Infrastructure Decision Platform",
     description="Multi-Sector Infrastructure Digital Twin, Topological Cascade Simulator & Recovery Dispatch Solver",
     version="1.0.0",
     docs_url="/docs",
-    redoc_url="/redoc"
+    redoc_url="/redoc",
+    lifespan=lifespan
 )
 
 # CORS Middleware configuration
@@ -43,16 +56,6 @@ app.include_router(assets.router, prefix=settings.API_V1_PREFIX)
 app.include_router(simulation.router, prefix=settings.API_V1_PREFIX)
 app.include_router(optimizer.router, prefix=settings.API_V1_PREFIX)
 app.include_router(export.router, prefix=settings.API_V1_PREFIX)
-
-@app.on_event("startup")
-def on_startup():
-    """Initializes the database schema and seeds municipal demonstration data on boot."""
-    try:
-        init_db()
-        db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
-        print("DIGITWIN Engine initialized: Database and demonstration assets ready.")
-    except Exception as e:
-        print(f"Warning during startup database initialization: {e}")
 
 @app.get("/api/health", tags=["Health"])
 def health_check():

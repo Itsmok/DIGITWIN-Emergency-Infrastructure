@@ -465,7 +465,7 @@
               </div>
             </div>
             <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono">
-              <span id="wfStep1Info" class="text-cyan-300">Hazard: Riverine Flood Inundation</span>
+              <span id="wfStep1Info" class="text-cyan-300">Hazard: <strong id="wfScenarioName">Riverine Flood Inundation</strong></span>
               <button onclick="switchTab('map')" class="text-cyan-400 hover:underline">View Map &rarr;</button>
             </div>
           </div>
@@ -606,7 +606,7 @@
               <div class="mt-3 p-2.5 rounded-xl bg-slate-950 border border-purple-900/40 space-y-1">
                 <div class="text-[10px] font-mono text-purple-400 uppercase font-bold flex items-center justify-between">
                   <span>Priority #1 Ranked Action:</span>
-                  <span class="text-emerald-400">OR-Tools Solver</span>
+                  <span id="wfStage5QueueCount" class="text-emerald-400">OR-Tools Solver</span>
                 </div>
                 <div id="wfTopActionText" class="text-xs font-bold text-white">Restore Substation Alpha (220 kV)</div>
                 <div id="wfTopActionBenefit" class="text-[11px] text-slate-400">+8 downstream nodes restored immediately</div>
@@ -734,6 +734,11 @@
               </tbody>
             </table>
           </div>
+        </div>
+
+        <!-- Strategy Comparison Matrix Container -->
+        <div id="strategyComparisonContainer" class="mt-4">
+          <!-- Dynamically populated via renderStrategyComparisonTable() -->
         </div>
 
       </div>
@@ -988,16 +993,23 @@
     </main>
 
     <!-- RIGHT INSPECTOR DRAWER -->
-    <aside class="w-80 bg-[#070b14] border-l border-white/10 flex flex-col shrink-0 z-20 overflow-y-auto">
+    <aside id="telemetryDrawer" class="w-80 bg-[#070b14] border-l border-white/10 flex flex-col shrink-0 z-20 overflow-y-auto">
       <div class="p-3 border-b border-white/5 flex items-center justify-between text-xs">
         <span class="font-mono uppercase tracking-wider text-cyan-400 font-bold flex items-center gap-1.5">
           <i data-lucide="sliders" class="w-3.5 h-3.5"></i> Live Telemetry
         </span>
-        <span class="text-[10px] text-slate-500 font-mono">Node Inspector</span>
+        <div class="flex items-center gap-1.5">
+          <span class="text-[10px] text-slate-500 font-mono">Node Inspector</span>
+          <button id="btnCloseInspector" class="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition" title="Close Drawer">
+            <i data-lucide="x" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
       </div>
 
       <div id="inspectorContent" class="p-4">
-        <!-- Dynamically populated -->
+        <div id="assetInspector" class="text-xs text-slate-400">
+          Select an asset from the map, graph, or list to inspect real-time telemetry.
+        </div>
       </div>
     </aside>
 

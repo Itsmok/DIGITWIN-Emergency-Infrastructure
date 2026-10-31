@@ -223,6 +223,19 @@ function showToast(message, type = 'info', duration = 3500) {
   toast.innerHTML = `<span class="text-base">${icons[type] || '🔔'}</span><span class="flex-1">${message}</span>`;
   container.appendChild(toast);
 
+  // Update Notification History dropdown
+  const notifList = document.getElementById('notificationList');
+  const notifBadge = document.getElementById('notificationBadge');
+  if (notifList) {
+    if (notifList.querySelector('.italic')) notifList.innerHTML = '';
+    const item = document.createElement('div');
+    item.className = 'p-1.5 rounded bg-slate-950/60 border border-slate-800 flex items-center justify-between text-[11px]';
+    item.innerHTML = `<span class="truncate">${icons[type] || '•'} ${message}</span><span class="text-[9px] text-slate-500 font-mono">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>`;
+    notifList.prepend(item);
+    if (notifList.children.length > 20) notifList.removeChild(notifList.lastChild);
+  }
+  if (notifBadge) notifBadge.classList.remove('hidden');
+
   setTimeout(() => {
     toast.style.opacity = '0';
     toast.style.transform = 'translateY(10px)';
@@ -1898,3 +1911,131 @@ window.submitIncident = function() {
   fetchSimulationState();
   showToast(`Reported incident '${name}' plotted to digital twin map.`, 'danger');
 };
+
+// ============================================================================
+// WORKFLOW DEMONSTRATION & EXTENDED CONTROLS
+// ============================================================================
+window.applyImmediatePriorityRepair = function() {
+  if (state.optimizationPlan && state.optimizationPlan.actions && state.optimizationPlan.actions.length > 0) {
+    const top = state.optimizationPlan.actions[0];
+    simulateRepairAsset(top.asset_id);
+    showToast(`Dispatched priority repair crew to ${top.asset_name}.`, 'success');
+  } else {
+    const disrupted = state.assets.find(a => a.region === state.activeRegion && a.status === 'disrupted');
+    if (disrupted) {
+      simulateRepairAsset(disrupted.id);
+      showToast(`Dispatched priority repair to ${disrupted.name}.`, 'success');
+    } else {
+      showToast('No repairs needed. Infrastructure network is nominal.', 'info');
+    }
+  }
+};
+
+window.executeWorkflowStage = function(stageNum) {
+  if (stageNum === 1) {
+    const card = document.getElementById('wfCard1');
+    if (card) card.scrollIntoView({ behavior: 'smooth' });
+    showToast('Stage 1: Select disaster hazard scenario from available presets.', 'info');
+  } else if (stageNum === 2) {
+    switchTab('graph');
+    showToast('Stage 2: Inspecting topological dependency graph.', 'info');
+  } else if (stageNum === 3) {
+    stepTime(1);
+  } else if (stageNum === 4) {
+    switchTab('analytics');
+    showToast('Stage 4: Inspecting cross-sector disruption curves and availability.', 'info');
+  } else if (stageNum === 5) {
+    switchTab('recovery');
+    showToast('Stage 5: Viewing Google OR-Tools optimal restoration dispatch queue.', 'info');
+  } else if (stageNum === 6) {
+    const card = document.getElementById('wfCard6');
+    if (card) card.scrollIntoView({ behavior: 'smooth' });
+    showToast('Stage 6: Comparing baseline outage against DigiTwin optimized recovery outcome.', 'info');
+  }
+};
+
+window.runFullWorkflowDemonstration = function() {
+  showToast('🚀 Commencing Automated 6-Step Workflow Demonstration...', 'info', 3000);
+  setDisasterScenario('flood');
+  setTimeout(() => {
+    stepTime(2);
+    showToast('Step 3: Cascading failure advanced to T+2h.', 'warning', 2500);
+    setTimeout(() => {
+      updateWorkflowView();
+      showToast('Step 4: Assessed service disruption. General Hospital running on backup!', 'danger', 2500);
+      setTimeout(() => {
+        fetchOptimizationPlan();
+        showToast('Step 5: Google OR-Tools computed optimal restoration queue.', 'success', 2500);
+        setTimeout(() => {
+          const card = document.getElementById('wfCard6');
+          if (card) card.scrollIntoView({ behavior: 'smooth' });
+          showToast('Step 6: Demonstration complete! Baseline blackout mitigated.', 'success', 3500);
+        }, 1200);
+      }, 1200);
+    }, 1200);
+  }, 1000);
+};
+
+window.setScenarioFromCard = function(scenId) {
+  setDisasterScenario(scenId);
+};
+
+window.triggerOptimizationFromCard = function() {
+  fetchOptimizationPlan();
+  showToast('Solving optimal restoration plan via Google OR-Tools MIP...', 'info');
+};
+
+window.exportIncidentReport = function(format = 'csv') {
+  window.downloadReport(format);
+};
+
+window.exportSimulationReportCSV = function() {
+  window.downloadReport('csv');
+};
+
+window.simulateScenario = function() {
+  updateResourcePlanner();
+  showToast('Resource scenario evaluated across infrastructure network.', 'success');
+};
+
+window.updateResourcePlanner = updateResourcePlanner;
+
+let currentGraphZoom = 1.0;
+window.zoomGraph = function(factor) {
+  const svg = document.getElementById('dependencyGraphSvg');
+  if (!svg) return;
+  currentGraphZoom = Math.max(0.4, Math.min(2.5, currentGraphZoom * factor));
+  svg.style.transform = `scale(${currentGraphZoom})`;
+  svg.style.transformOrigin = 'center center';
+  svg.style.transition = 'transform 0.2s ease-out';
+  showToast(`Graph Zoom: ${Math.round(currentGraphZoom * 100)}%`, 'info', 1000);
+};
+
+window.resetGraphZoom = function() {
+  const svg = document.getElementById('dependencyGraphSvg');
+  if (!svg) return;
+  currentGraphZoom = 1.0;
+  svg.style.transform = 'scale(1.0)';
+  showToast('Graph zoom reset to 100%', 'info', 1000);
+};
+
+window.toggleNotificationHistory = function() {
+  const dd = document.getElementById('notificationDropdown');
+  if (!dd) return;
+  if (dd.classList.contains('hidden')) {
+    dd.classList.remove('hidden');
+    dd.classList.add('flex');
+  } else {
+    dd.classList.add('hidden');
+    dd.classList.remove('flex');
+  }
+};
+
+window.clearNotificationHistory = function() {
+  const list = document.getElementById('notificationList');
+  const badge = document.getElementById('notificationBadge');
+  if (list) list.innerHTML = '<div class="text-center text-slate-500 py-4 italic">No recent actions</div>';
+  if (badge) badge.classList.add('hidden');
+  showToast('Notification history cleared.', 'info', 1500);
+};
+

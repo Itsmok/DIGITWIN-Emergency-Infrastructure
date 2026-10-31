@@ -4,7 +4,7 @@ Defines request and response schemas for Assets, Dependencies, Simulation, and O
 """
 
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 class AssetBase(BaseModel):
     id: str
@@ -25,17 +25,14 @@ class AssetBase(BaseModel):
     failure_reason: Optional[str] = None
 
 class AssetOut(AssetBase):
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class EdgeOut(BaseModel):
     from_asset_id: str
     to_asset_id: str
     dependency_type: str
     weight: float = 1.0
-
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ScenarioOut(BaseModel):
     id: str
