@@ -1,4 +1,9 @@
-from typing import List, Optional
+"""
+DIGITWIN: Pydantic Validation & Serialization Schemas
+Defines request and response schemas for Assets, Dependencies, Simulation, and Optimization.
+"""
+
+from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 class AssetBase(BaseModel):
@@ -7,8 +12,10 @@ class AssetBase(BaseModel):
     sector: str
     lat: float
     lng: float
-    status: str = "operational"
-    criticality: int = Field(ge=1, le=5)
+    region: str = "bhimavaram"
+    status: str = "operational"  # operational, degraded, at_risk, disrupted
+    operational_capacity: float = Field(default=100.0, ge=0.0, le=100.0)
+    criticality: int = Field(default=3, ge=1, le=5)
     backup_cap_hours: int = 0
     backup_hours_left: int = 0
     repair_time_hrs: int = 4
@@ -37,14 +44,18 @@ class ScenarioOut(BaseModel):
     initial_disruptions: List[str]
 
 class SimulationRequest(BaseModel):
-    scenario_id: str
+    scenario_id: str = "flood"
+    region: Optional[str] = "bhimavaram"
     time_hour: int = 0
     manual_fault_id: Optional[str] = None
     manual_fault_ids: Optional[List[str]] = None
     repaired_ids: Optional[List[str]] = None
+    cyclone_severity: Optional[str] = "cat4"  # cat1, cat3, cat4
+    surge_radius_km: Optional[float] = 12.0
 
 class SimulationResponse(BaseModel):
     scenario_name: str
+    region: str
     sim_time_hour: int
     resilience_score: float
     operational_count: int
@@ -54,20 +65,46 @@ class SimulationResponse(BaseModel):
     assets: List[AssetOut]
     edges: List[EdgeOut]
 
+class ResourceConfig(BaseModel):
+    teams: int = Field(default=6, ge=0)
+    techs: int = Field(default=12, ge=0)
+    vehicles: int = Field(default=8, ge=0)
+    heavy: int = Field(default=3, ge=0)
+    pumps: int = Field(default=4, ge=0)
+    generators: int = Field(default=4, ge=0)
+    max_shift_hours: int = Field(default=24, ge=1)
+
 class OptimizationAction(BaseModel):
     priority_rank: int
     asset_id: str
     asset_name: str
     sector: str
+    region: str = "bhimavaram"
     recommended_action: str
     restoration_score: float
     downstream_beneficiaries_count: int
     repair_time_hrs: int
     repair_cost: int
     cost_efficiency_ratio: float
+    required_teams: int = 1
+    required_techs: int = 1
+    required_vehicles: int = 1
+    required_heavy: int = 0
+    required_pumps: int = 0
+    required_generators: int = 0
+    is_feasible: bool = True
+    blocked_reason: Optional[str] = None
+    priority_rationale: str = ""
 
 class OptimizationResponse(BaseModel):
     total_actions_queued: int
+    feasible_actions_count: int
+    blocked_actions_count: int
     estimated_total_cost: int
     estimated_total_hours: int
+    solver_engine: str
+    active_strategy: str
+    allocated_resources: Dict[str, int]
+    remaining_resources: Dict[str, int]
     actions: List[OptimizationAction]
+    strategy_comparisons: Optional[List[Dict[str, Any]]] = None

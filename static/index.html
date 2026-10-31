@@ -6,26 +6,18 @@
   <title>Digi Twin | Emergency Infrastructure Decision Support</title>
   <meta name="description" content="Digi Twin: Complete Multi-Sector Emergency Infrastructure Decision Support Platform - Code Flayer 2.0, Team 18, PS-19">
 
-  <!-- Bundled Offline Vendor Dependencies (Zero Failure when third-party CDNs are blocked) -->
-  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
-  <script src="vendor/tailwind.min.js"></script>
-  <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="vendor/chartjs/chart.umd.min.js"></script>
-  <script src="vendor/lucide/lucide.min.js"></script>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
 
-  <!-- Fallback CDN Mirrors if vendor assets are not accessible -->
-  <script>
-    if (typeof L === 'undefined') {
-      document.write('<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />');
-      document.write('<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"><\/script>');
-    }
-    if (typeof Chart === 'undefined') {
-      document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js"><\/script>');
-    }
-    if (typeof lucide === 'undefined') {
-      document.write('<script src="https://unpkg.com/lucide@latest"><\/script>');
-    }
-  </script>
+  <!-- Leaflet CSS & JS (GIS Infrastructure Map) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Chart.js (Simulation Analytics) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
 
   <!-- Custom Stylesheet -->
   <link rel="stylesheet" href="css/styles.css">
@@ -77,7 +69,7 @@
         <label for="selectScenarioPreset" class="text-[11px] font-mono text-slate-400 uppercase font-bold">Hazard:</label>
         <select id="selectScenarioPreset" class="bg-slate-950 text-cyan-300 text-xs font-semibold rounded-lg px-2.5 py-1 border border-slate-700 focus:outline-none focus:border-cyan-500">
           <option value="flood">Scenario 1: Riverine Flood + Substation Alpha Inundation</option>
-          <option value="cyclone">Scenario 2: Category 4 Cyclone (215 km/h • Saffir-Simpson Scale)</option>
+          <option value="cyclone">Scenario 2: Category 4 Cyclone + Telecom Severed</option>
           <option value="grid_trip">Scenario 3: Baseload Thermal Plant Trip</option>
           <option value="normal">Scenario 4: Baseline Normal (Nominal 100%)</option>
         </select>
@@ -144,19 +136,31 @@
           </div>
         </div>
 
-        <!-- Export CSV Report (Client-Side Dynamic + Reliable) -->
-      <button onclick="exportSimulationReportCSV()" class="hidden lg:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition" title="Export Incident Report (CSV)">
-        <i data-lucide="download" class="w-3.5 h-3.5 text-cyan-400"></i>
-        <span>Report</span>
-      </button>
+        <!-- APSDMA / About Modal Button -->
+        <button onclick="openAboutModal()" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900 text-cyan-300 text-xs font-semibold border border-cyan-800 transition" title="APSDMA System Specifications & Methodology">
+          <i data-lucide="info" class="w-3.5 h-3.5"></i>
+          <span>About</span>
+        </button>
 
-      <!-- API Docs Link -->
-      <a href="docs.html" class="hidden sm:flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold" title="View OpenAPI REST Architecture Specification">
-        <span>API Architecture</span> &rarr;
-      </a>
-    </div>
+        <!-- Executive Report Modal Button -->
+        <button onclick="openReportModal()" class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition" title="Generate APSDMA Disaster Assessment Report">
+          <i data-lucide="file-text" class="w-3.5 h-3.5 text-cyan-400"></i>
+          <span>Executive Report</span>
+        </button>
 
-  </header>
+        <!-- Export CSV Report -->
+        <button onclick="exportIncidentReport('csv')" class="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition" title="Export Incident Report (CSV)">
+          <i data-lucide="download" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span>CSV</span>
+        </button>
+
+        <!-- API Docs Link -->
+        <a href="/docs" target="_blank" class="hidden xl:flex items-center gap-1 text-[11px] text-cyan-400 hover:underline">
+          <span>Swagger API</span> &rarr;
+        </a>
+      </div>
+
+    </header>
 
   <!-- 2. MAIN APP WORKSPACE -->
   <div class="flex-1 flex overflow-hidden">
@@ -242,25 +246,60 @@
         </div>
       </div>
 
+      <!-- Cyclone Scenario Interactive Configuration Bar -->
+      <div id="cycloneConfigBar" class="hidden h-11 bg-slate-950/95 border-b border-cyan-500/30 px-4 flex items-center justify-between text-xs shrink-0 z-10 transition-all">
+        <div class="flex items-center gap-3">
+          <span class="flex items-center gap-1.5 font-mono text-cyan-400 font-bold uppercase tracking-wider text-[11px]">
+            <i data-lucide="wind" class="w-4 h-4 text-cyan-400"></i> Coastal Cyclone Controls:
+          </span>
+          <div class="flex items-center gap-1.5">
+            <label for="selectCycloneSev" class="text-slate-400 text-[11px]">Intensity:</label>
+            <select id="selectCycloneSev" onchange="setCycloneSeverity(this.value)" class="bg-slate-900 border border-slate-700 text-cyan-300 text-xs font-semibold rounded px-2 py-0.5 focus:outline-none">
+              <option value="cat1">Category 1 (120 km/h - Moderate Gale)</option>
+              <option value="cat3">Category 3 (165 km/h - Severe Cyclonic Storm)</option>
+              <option value="cat4" selected>Category 4 / Super Cyclone (215 km/h - Catastrophic)</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <label for="selectCycloneSurge" class="text-slate-400 text-[11px]">Storm Surge Inundation:</label>
+            <select id="selectCycloneSurge" onchange="setCycloneSurge(this.value)" class="bg-slate-900 border border-slate-700 text-cyan-300 text-xs font-semibold rounded px-2 py-0.5 focus:outline-none">
+              <option value="8">8 km Coastal Reach</option>
+              <option value="12" selected>12 km Coastal Reach</option>
+              <option value="20">20 km Deep Inundation</option>
+            </select>
+          </div>
+        </div>
+        <div class="hidden xl:flex items-center gap-2 text-[11px] font-mono text-slate-400">
+          <span class="text-amber-400">● 215 km/h Wind Shear</span>
+          <span>|</span>
+          <span class="text-rose-400">● Transmission Mast Snapped</span>
+          <span>|</span>
+          <span class="text-cyan-400">● Arterial Bridge Debris Block</span>
+        </div>
+      </div>
+
       <!-- VIEW 1: GIS INFRASTRUCTURE MAP (ESRI CANVAS) -->
       <div id="view-map" class="tab-view flex-1 relative w-full h-full">
         <div id="leafletMapContainer" class="w-full h-full"></div>
 
           <!-- Diagnostic Overlay for Missing Assets -->
-          <div id="diagnosticOverlay" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[500] bg-slate-950/95 border-2 border-rose-500/50 p-6 rounded-xl shadow-2xl backdrop-blur-md hidden text-center pointer-events-none max-w-sm flex-col items-center">
+          <div id="diagnosticOverlay" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-[500] bg-slate-950/95 border-2 border-rose-500/50 p-6 rounded-xl shadow-2xl backdrop-blur-md hidden text-center max-w-sm flex flex-col items-center pointer-events-auto">
             <i data-lucide="alert-triangle" class="w-10 h-10 text-rose-500 mb-3 block mx-auto"></i>
             <h3 class="text-white font-bold text-base mb-1">No Geolocated Assets Found</h3>
-            <p class="text-slate-400 text-sm">The selected region contains no valid infrastructure data in the current dataset.</p>
+            <p class="text-slate-400 text-xs mb-4">The selected region contains no valid infrastructure data in the current dataset.</p>
+            <div class="flex gap-2">
+              <button onclick="selectRegion('bhimavaram')" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 text-xs font-bold transition">Switch to Bhimavaram</button>
+              <button onclick="selectRegion('palakollu')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 text-xs font-bold border border-slate-700 transition">Switch to Palakollu</button>
+            </div>
           </div>
-
 
           <!-- Region Selector Overlay -->
           <div class="absolute top-4 left-4 z-[500] bg-slate-950/90 border border-slate-800 p-2 rounded-xl shadow-xl backdrop-blur-md flex items-center gap-2 pointer-events-auto">
             <label class="text-xs font-bold text-slate-400">Region:</label>
             <select id="regionSelector" onchange="selectRegion(this.value)" class="bg-slate-900 border border-slate-700 text-cyan-300 text-xs font-semibold rounded px-2 py-1 focus:outline-none">
-              <option value="default">Central District (Bhimavaram)</option>
-              <option value="palakollu">Palakollu (Demo Region)</option>
-              <option value="empty">Kaza (Diagnostic Test)</option>
+              <option value="bhimavaram" selected>Central District (Bhimavaram - 22 Assets)</option>
+              <option value="palakollu">Palakollu Coastal (10 Assets)</option>
+              <option value="empty">Kaza / Out of Scope (0 Assets - Diagnostic Test)</option>
               <option value="custom" class="hidden" id="optCustomRegion">Custom Search Area</option>
             </select>
           </div>
@@ -1061,6 +1100,152 @@
       <div class="bg-slate-950 px-4 py-3 flex justify-end gap-2 border-t border-slate-800">
         <button onclick="closeIncidentModal()" class="px-4 py-2 rounded text-xs font-bold text-slate-400 hover:text-white transition">Cancel</button>
         <button onclick="submitIncident()" class="px-4 py-2 rounded bg-cyan-600 hover:bg-cyan-500 text-slate-950 text-xs font-bold transition">Save Incident</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- APSDMA / ABOUT MODAL -->
+  <div id="aboutModal" class="modal-backdrop hidden fixed inset-0 z-[2000] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
+    <div class="bg-slate-950 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden">
+      <!-- Modal Header -->
+      <div class="p-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
+            <i data-lucide="shield-check" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white">DIGITWIN System Architecture & Methodology</h3>
+            <p class="text-xs text-slate-400">Prepared for Technical Evaluation by Andhra Pradesh State Disaster Management Authority (APSDMA)</p>
+          </div>
+        </div>
+        <button onclick="closeAboutModal()" class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Modal Body (Scrollable) -->
+      <div class="p-6 space-y-5 overflow-y-auto text-xs text-slate-300 leading-relaxed font-sans">
+        
+        <!-- Mandatory Disclaimer Box -->
+        <div class="p-4 rounded-xl bg-amber-950/40 border border-amber-600/50 text-amber-200 space-y-1">
+          <div class="flex items-center gap-2 font-bold text-amber-400 uppercase tracking-wider text-[11px]">
+            <i data-lucide="alert-triangle" class="w-4 h-4"></i>
+            Mandatory Disclaimer & Evaluation Purpose
+          </div>
+          <p class="text-[11px]">
+            <strong>EXPERIMENTAL DECISION-SUPPORT PROTOTYPE:</strong> DIGITWIN is a technological prototype developed for tabletop disaster simulations, stress testing, and academic evaluation. All infrastructure coordinates (Bhimavaram and Palakollu districts), asset vulnerabilities, and weather hazard shock fields represent <strong>synthetic demonstration data</strong>. This platform does not issue official civil defense alerts, predict live atmospheric occurrences, or replace standard operating procedures established by the Government of Andhra Pradesh.
+          </p>
+        </div>
+
+        <!-- 1. System Purpose & Target Authority -->
+        <div class="space-y-1.5">
+          <h4 class="font-bold text-white uppercase tracking-wider font-mono text-[11px] text-cyan-400">1. System Purpose & Operational Scope</h4>
+          <p>
+            DIGITWIN simulates inter-dependent critical municipal infrastructure across five interconnected lifelines: <strong>Power (PWR), Water & Sanitation (WTR), Healthcare (MED), Telecommunications (TEL), and Transportation (TRN)</strong>. During extreme flood inundations or coastal cyclone landfalls, traditional emergency management handles failures in silos. DIGITWIN reveals the hidden "blast radius" where a single substation outage disrupts water treatment plants, drops cellular towers, degrades hospital life-support to finite diesel battery reserves, and impedes emergency response via flooded arterial bridges.
+          </p>
+        </div>
+
+        <!-- 2. Technical Methodology & Core Algorithms -->
+        <div class="space-y-1.5">
+          <h4 class="font-bold text-white uppercase tracking-wider font-mono text-[11px] text-cyan-400">2. Core Algorithmic Architecture</h4>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2">
+            <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+              <strong class="text-white block font-semibold">Topological Cascading Failure Engine:</strong>
+              <p class="text-slate-400 text-[11px]">
+                Built on directed acyclic graph (DAG) models using <strong>NetworkX</strong>. Supports multi-source feeder redundancy (e.g. Substation Alpha + Substation Beta), partial operational degradation (100% &rarr; 65% &rarr; 50% &rarr; 0%), and hour-by-hour emergency battery / generator fuel depletion curves.
+              </p>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+              <strong class="text-white block font-semibold">Combinatorial Recovery Optimizer:</strong>
+              <p class="text-slate-400 text-[11px]">
+                Solves a Mixed-Integer Linear Programming (MIP) problem via <strong>Google OR-Tools</strong>. Allocates 6 discrete resource vectors (Teams, Technicians, Vehicles, Heavy Equipment, Dewatering Pumps, Emergency Generators) to maximize critical service restoration while respecting road transit blockages.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Primary Inputs & Outputs -->
+        <div class="space-y-1.5">
+          <h4 class="font-bold text-white uppercase tracking-wider font-mono text-[11px] text-cyan-400">3. Primary Inputs & Deliverables</h4>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+            <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800">
+              <span class="font-bold text-slate-200 block mb-1">Configurable System Inputs:</span>
+              <ul class="list-disc list-inside space-y-0.5 text-slate-400">
+                <li>Geographical bounding boxes (Bhimavaram & Palakollu)</li>
+                <li>Hazard scenarios (100-Yr Flood, Cyclone Cat 1-4, Grid Trip)</li>
+                <li>Dynamic multi-resource pool quotas</li>
+                <li>Manual fault injection on specific nodes</li>
+              </ul>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800">
+              <span class="font-bold text-slate-200 block mb-1">Generated System Outputs:</span>
+              <ul class="list-disc list-inside space-y-0.5 text-slate-400">
+                <li>Continuous weighted grid resilience metric (%)</li>
+                <li>Cross-sector dependency cascade visualizer</li>
+                <li>OR-Tools restoration priority dispatch queue</li>
+                <li>Executive assessment export (CSV + Printable HTML)</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Operational Limitations -->
+        <div class="space-y-1.5">
+          <h4 class="font-bold text-white uppercase tracking-wider font-mono text-[11px] text-cyan-400">4. Known Limitations & Scalability Path</h4>
+          <p class="text-slate-400 text-[11px]">
+            Current demonstration is calibrated for municipal demonstration datasets (22 Bhimavaram and 10 Palakollu assets). For state-wide APSDMA rollout across 26 districts of Andhra Pradesh, DIGITWIN is designed to ingest real-time SCADA telemetry, AP-GIS spatial vector shapefiles, and IMD Doppler radar rainfall grids via standard REST API endpoints.
+          </p>
+        </div>
+
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs">
+        <div class="text-slate-500 font-mono text-[11px]">APSDMA Evaluation Specification • DigiTwin v2.0</div>
+        <button onclick="closeAboutModal()" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold transition">
+          Acknowledge & Close
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXECUTIVE REPORT MODAL -->
+  <div id="reportModal" class="modal-backdrop hidden fixed inset-0 z-[2000] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
+    <div class="bg-slate-950 border border-slate-800 rounded-2xl w-full max-w-4xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden">
+      <!-- Modal Header -->
+      <div class="p-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
+            <i data-lucide="file-text" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white">APSDMA Executive Incident Assessment & Restoration Plan</h3>
+            <p class="text-xs text-slate-400">Comprehensive sector-wise damage analysis and OR-Tools recovery dispatch</p>
+          </div>
+        </div>
+        <button onclick="closeReportModal()" class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <!-- Modal Body (Preview Container) -->
+      <div id="reportModalPreview" class="p-6 overflow-y-auto space-y-4">
+        <!-- Dynamically rendered via populateReportModalContent() in js/app.js -->
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs">
+        <button onclick="exportIncidentReport('csv')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-400 font-bold border border-slate-700 flex items-center gap-1.5 transition">
+          <i data-lucide="download" class="w-4 h-4"></i> Export CSV
+        </button>
+        <div class="flex items-center gap-2">
+          <button onclick="window.print()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 flex items-center gap-1.5 transition">
+            <i data-lucide="printer" class="w-4 h-4"></i> Print / PDF
+          </button>
+          <button onclick="closeReportModal()" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold transition">
+            Close
+          </button>
+        </div>
       </div>
     </div>
   </div>

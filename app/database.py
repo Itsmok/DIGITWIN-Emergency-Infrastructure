@@ -1,9 +1,20 @@
+"""
+DIGITWIN: Database Session & SQLite Data Layer
+Provides database initialization, schema migration, and repository helper methods.
+Supports both direct SQLite queries and SQLAlchemy ORM Base compatibility.
+"""
+
 import sqlite3
 import json
+import os
 from typing import List, Dict, Any, Optional
+from sqlalchemy.orm import declarative_base
 from app.config import settings
 
-DB_FILE = "digitwin.db"
+# SQLAlchemy declarative base for ORM compatibility
+Base = declarative_base()
+
+DB_FILE = os.getenv("SQLITE_DB_PATH", "digitwin.db")
 
 def get_connection():
     conn = sqlite3.connect(DB_FILE, check_same_thread=False)
@@ -22,7 +33,9 @@ def init_db():
         sector TEXT NOT NULL,
         lat REAL NOT NULL,
         lng REAL NOT NULL,
+        region TEXT NOT NULL DEFAULT 'bhimavaram',
         status TEXT NOT NULL DEFAULT 'operational',
+        operational_capacity REAL NOT NULL DEFAULT 100.0,
         criticality INTEGER NOT NULL DEFAULT 3,
         backup_cap_hours INTEGER NOT NULL DEFAULT 0,
         backup_hours_left INTEGER NOT NULL DEFAULT 0,
@@ -33,6 +46,14 @@ def init_db():
         failure_reason TEXT
     )
     """)
+
+    # Check and add columns if upgrading an existing database
+    cur.execute("PRAGMA table_info(assets)")
+    existing_cols = [row["name"] for row in cur.fetchall()]
+    if "region" not in existing_cols:
+        cur.execute("ALTER TABLE assets ADD COLUMN region TEXT NOT NULL DEFAULT 'bhimavaram'")
+    if "operational_capacity" not in existing_cols:
+        cur.execute("ALTER TABLE assets ADD COLUMN operational_capacity REAL NOT NULL DEFAULT 100.0")
 
     # Dependency edges table
     cur.execute("""
@@ -74,13 +95,21 @@ def init_db():
     conn.close()
 
 # Database Helper Methods
-def db_get_all_assets(sector: Optional[str] = None) -> List[Dict[str, Any]]:
+def db_get_all_assets(sector: Optional[str] = None, region: Optional[str] = None) -> List[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
-    if sector and sector != "ALL":
-        cur.execute("SELECT * FROM assets WHERE sector = ?", (sector,))
-    else:
-        cur.execute("SELECT * FROM assets")
+    query = "SELECT * FROM assets WHERE 1=1"
+    params = []
+    
+    if sector and sector.upper() != "ALL":
+        query += " AND sector = ?"
+        params.append(sector.upper())
+    
+    if region and region.lower() != "all":
+        query += " AND region = ?"
+        params.append(region.lower())
+
+    cur.execute(query, tuple(params))
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
@@ -93,14 +122,31 @@ def db_get_asset(asset_id: str) -> Optional[Dict[str, Any]]:
     conn.close()
     return dict(row) if row else None
 
-def db_update_asset(asset_id: str, status: str, backup_hours_left: int, failure_reason: Optional[str]) -> Optional[Dict[str, Any]]:
+def db_update_asset(
+    asset_id: str,
+    status: str,
+    backup_hours_left: int,
+    failure_reason: Optional[str],
+    operational_capacity: Optional[float] = None
+) -> Optional[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
+    
+    if operational_capacity is None:
+        if status == "operational":
+            operational_capacity = 100.0
+        elif status == "disrupted":
+            operational_capacity = 0.0
+        elif status == "at_risk":
+            operational_capacity = 60.0
+        else:
+            operational_capacity = 50.0
+
     cur.execute("""
         UPDATE assets
-        SET status = ?, backup_hours_left = ?, failure_reason = ?
+        SET status = ?, backup_hours_left = ?, failure_reason = ?, operational_capacity = ?
         WHERE id = ?
-    """, (status, backup_hours_left, failure_reason, asset_id))
+    """, (status, backup_hours_left, failure_reason, operational_capacity, asset_id))
     conn.commit()
     conn.close()
     return db_get_asset(asset_id)
@@ -120,7 +166,10 @@ def db_get_all_scenarios() -> List[Dict[str, Any]]:
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     for r in rows:
-        r["initial_disruptions"] = json.loads(r["initial_disruptions"])
+        try:
+            r["initial_disruptions"] = json.loads(r["initial_disruptions"])
+        except Exception:
+            r["initial_disruptions"] = []
     return rows
 
 def db_get_scenario(scenario_id: str) -> Optional[Dict[str, Any]]:
@@ -132,7 +181,10 @@ def db_get_scenario(scenario_id: str) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     res = dict(row)
-    res["initial_disruptions"] = json.loads(res["initial_disruptions"])
+    try:
+        res["initial_disruptions"] = json.loads(res["initial_disruptions"])
+    except Exception:
+        res["initial_disruptions"] = []
     return res
 
 def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], scenarios: List[Dict[str, Any]]):
@@ -143,21 +195,30 @@ def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], 
         for a in assets:
             cur.execute("""
                 INSERT OR REPLACE INTO assets 
-                (id, name, sector, lat, lng, status, criticality, backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, sector, lat, lng, region, status, operational_capacity, criticality, backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                a["id"], a["name"], a["sector"], a["lat"], a["lng"], a["status"],
-                a["criticality"], a["backup_cap_hours"], a["backup_hours_left"],
-                a["repair_time_hrs"], a["repair_cost"], a["capacity"], a["downstream_benefit"]
+                a["id"], a["name"], a["sector"], a["lat"], a["lng"],
+                a.get("region", "bhimavaram"),
+                a.get("status", "operational"),
+                float(a.get("operational_capacity", 100.0)),
+                a["criticality"], a.get("backup_cap_hours", 0), a.get("backup_hours_left", 0),
+                a.get("repair_time_hrs", 4), a.get("repair_cost", 50),
+                a.get("capacity", "Nominal"), a.get("downstream_benefit", "General Service")
             ))
 
     cur.execute("SELECT count(*) as cnt FROM dependency_edges")
     if cur.fetchone()["cnt"] == 0:
         for e in edges:
-            cur.execute("""
-                INSERT INTO dependency_edges (from_asset_id, to_asset_id, dependency_type, weight)
-                VALUES (?, ?, ?, ?)
-            """, (e["from"], e["to"], e["type"], e.get("weight", 1.0)))
+            from_id = e.get("from_asset_id") or e.get("from")
+            to_id = e.get("to_asset_id") or e.get("to")
+            dep_type = e.get("dependency_type") or e.get("type", "primary_feed")
+            weight = e.get("weight", 1.0)
+            if from_id and to_id:
+                cur.execute("""
+                    INSERT INTO dependency_edges (from_asset_id, to_asset_id, dependency_type, weight)
+                    VALUES (?, ?, ?, ?)
+                """, (from_id, to_id, dep_type, weight))
 
     cur.execute("SELECT count(*) as cnt FROM scenarios")
     if cur.fetchone()["cnt"] == 0:

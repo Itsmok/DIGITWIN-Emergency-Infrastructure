@@ -1,21 +1,24 @@
 /**
- * DIGI TWIN: Emergency Infrastructure Digital Twin
- * Code Flayer 2.0 • Team 18 (PS-19) • Vishnu Institute of Technology
+ * DIGITWIN: Emergency Infrastructure Digital Twin
+ * Decision Support Platform for Andhra Pradesh State Disaster Management Authority (APSDMA)
  * 
- * Production-Ready Digital Twin Decision Support Platform:
- * - Topological Cascade Simulator (NetworkX / Time-aware BFS Engine)
- * - Optimal Recovery Action Queue (Google OR-Tools MIP Solver)
- * - GIS Infrastructure Map (Esri Canvas, Zero API Key)
- * - 6-Step Emergency-Planning Simulation Workflow
- * - Full Cross-Module Synchronized Application State
+ * Production-Ready Dual-Mode Digital Twin Architecture:
+ * - Topological Cascade Simulator (NetworkX API / Client-Side Graph Traversal Engine)
+ * - Optimal Recovery Action Queue (Google OR-Tools MIP Solver / Heuristic Knapsack Matrix)
+ * - GIS Infrastructure Map (Esri Dark Tactical Basemap, Zero API Key Requirement)
+ * - Multi-Sector Dependency Engine (Power, Water, Healthcare, Telecom, Transport)
+ * - Full Dynamic State Synchronization across Map, Graph, Inventory, and Analytics
  */
 
 const API_BASE = window.location.origin.startsWith('http') ? '/api/v1' : null;
 
-// Application State
+// ============================================================================
+// APPLICATION STATE (SINGLE SOURCE OF TRUTH)
+// ============================================================================
 const state = {
   activeTab: 'map',
-  activeScenario: 'flood',
+  activeRegion: 'bhimavaram', // Default: Central District (Bhimavaram)
+  activeScenario: 'flood',     // Initial Hazard: Severe Riverine Flood
   simTime: 0,
   isPlaying: false,
   playInterval: null,
@@ -23,90 +26,132 @@ const state = {
   filterSector: 'ALL',
   filterStatus: 'ALL',
   searchQuery: '',
+  cycloneSeverity: 'cat4',
+  cycloneSurgeKm: 12,
+  activeStrategy: 'bottleneck_cascade',
+  resources: {
+    teams: 6,
+    techs: 12,
+    vehicles: 8,
+    heavy: 3,
+    pumps: 4,
+    generators: 4,
+    max_shift_hours: 24
+  },
   assets: [],
   edges: [],
   repairedIds: new Set(),
-  customAssets: [],
   manualFaultIds: new Set(),
+  customAssets: [],
   workflowStages: { 1: 'completed', 2: 'completed', 3: 'ready', 4: 'completed', 5: 'completed', 6: 'completed' },
   leafletMap: null,
   baseTileGroup: null,
   mapMarkers: {},
   hazardLayer: null,
+  cycloneLayer: null,
   charts: {},
   graphZoom: 1.0,
   pendingFaultAssetId: null,
-  optimizationPlan: null
+  optimizationPlan: null,
+  searchCenter: null,
+  tempPickerMarker: null
 };
 window.state = state;
 
-// 22 Municipal Infrastructure Assets (Local Seed Fallback)
+// ============================================================================
+// DEMONSTRATION INFRASTRUCTURE ASSETS (22 Bhimavaram + 10 Palakollu)
+// ============================================================================
 const INITIAL_ASSETS = [
+  // --- BHIMAVARAM REGIONAL MUNICIPAL DATASET (22 Demonstration Assets) ---
+  // Power Sector
+  { id: 'pwr-3', name: '[DEMO] Thermal Power Station', sector: 'PWR', lat: 16.595, lng: 81.440, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 12, repair_cost: 150, capacity: '500 MW Baseload', downstream_benefit: 'Regional Grid Intertie Feeder' },
+  { id: 'pwr-1', name: '[DEMO] Grid Substation Alpha', sector: 'PWR', lat: 16.570, lng: 81.490, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 6, repair_cost: 85, capacity: '220 kV Primary Hub', downstream_benefit: 'Power for Central Water & North Grid' },
+  { id: 'pwr-4', name: '[DEMO] Solar/BESS Microgrid Hub', sector: 'PWR', lat: 16.535, lng: 81.470, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 8, backup_hours_left: 8, repair_time_hrs: 3, repair_cost: 35, capacity: '25 MW / 50 MWh BESS', downstream_benefit: 'Emergency Islanding Auxiliary Backup' },
+  { id: 'pwr-2', name: '[DEMO] Grid Substation Beta', sector: 'PWR', lat: 16.495, lng: 81.545, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 5, repair_cost: 65, capacity: '132 kV Regional Feeder', downstream_benefit: 'South District & Hospital Feeder' },
+  { id: 'pwr-5', name: '[DEMO] West Industrial Substation', sector: 'PWR', lat: 16.480, lng: 81.450, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 4, repair_cost: 45, capacity: '66 kV Industrial Feed', downstream_benefit: 'Port Pumping & Harbor Cranes' },
 
-    // DEMO DATA: Palakollu Region
-    { id: 'pwr-pk-1', name: '[DEMO] Palakollu Grid Substation', sector: 'PWR', lat: 16.5300, lng: 81.7250, region: 'palakollu', status: 'operational', criticality: 5, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 8, repair_cost: 100, capacity: '132 kV Secondary Hub', downstream_benefit: 'Powers Palakollu' },
-    { id: 'wtr-pk-1', name: '[DEMO] Palakollu Water Treatment', sector: 'WTR', lat: 16.5250, lng: 81.7200, region: 'palakollu', status: 'operational', criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 6, repair_cost: 50, capacity: '40 MLD', downstream_benefit: 'Water for Palakollu District' },
-    { id: 'med-pk-1', name: '[DEMO] Palakollu General Hospital', sector: 'MED', lat: 16.5265, lng: 81.7289, region: 'palakollu', status: 'operational', criticality: 5, backup_cap_hours: 12, backup_hours_left: 12, repair_time_hrs: 4, repair_cost: 120, capacity: '400 Beds', downstream_benefit: 'Primary Healthcare' },
-    { id: 'tel-pk-1', name: '[DEMO] Palakollu Telecom Exchange', sector: 'TEL', lat: 16.5280, lng: 81.7300, region: 'palakollu', status: 'operational', criticality: 3, backup_cap_hours: 8, backup_hours_left: 8, repair_time_hrs: 2, repair_cost: 30, capacity: 'Fiber Node', downstream_benefit: 'Comms' },
-    { id: 'trn-pk-1', name: '[DEMO] Palakollu Transit Hub', sector: 'TRN', lat: 16.5220, lng: 81.7290, region: 'palakollu', status: 'operational', criticality: 3, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 10, repair_cost: 200, capacity: 'Bus & Rail Terminal', downstream_benefit: 'Evacuation Route' },
+  // Water Sector
+  { id: 'wtr-5', name: '[DEMO] River Intake Sluice Gate', sector: 'WTR', lat: 16.590, lng: 81.465, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 1, backup_hours_left: 1, repair_time_hrs: 4, repair_cost: 30, capacity: 'Flood Control Gate', downstream_benefit: 'Raw Water Hydraulic Head Pressure' },
+  { id: 'wtr-1', name: '[DEMO] Central Water Treatment Plant', sector: 'WTR', lat: 16.555, lng: 81.480, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 5, repair_cost: 60, capacity: '120 MLD River Intake', downstream_benefit: 'Supplies 140,000 Citizens & Hospitals' },
+  { id: 'wtr-2', name: '[DEMO] North Booster Pumping Station', sector: 'WTR', lat: 16.585, lng: 81.520, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 4, repair_cost: 35, capacity: '45 MLD Booster', downstream_benefit: 'Pressurizes North Medical Zone' },
+  { id: 'wtr-3', name: '[DEMO] South Water Reservoir & Tank', sector: 'WTR', lat: 16.480, lng: 81.530, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 6, backup_hours_left: 6, repair_time_hrs: 3, repair_cost: 25, capacity: '80 ML Gravity Tank', downstream_benefit: 'Gravity Backup for South Core' },
+  { id: 'wtr-4', name: '[DEMO] District Potable Distribution Grid', sector: 'WTR', lat: 16.520, lng: 81.535, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 1, backup_hours_left: 1, repair_time_hrs: 3, repair_cost: 30, capacity: 'Primary Pipeline Grid', downstream_benefit: 'Feeds Dialysis & Apex Hospital' },
 
-  { id: 'pwr-3', name: 'Thermal Power Station', sector: 'PWR', lat: 16.595, lng: 81.440, region: 'bhimavaram', status: 'operational', criticality: 5, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 12, repair_cost: 150, capacity: '500 MW Baseload', downstream_benefit: 'Grid Intertie Feeder' },
-  { id: 'pwr-1', name: 'Grid Substation Alpha', sector: 'PWR', lat: 16.570, lng: 81.490, region: 'bhimavaram', status: 'operational', criticality: 5, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 6, repair_cost: 85, capacity: '220 kV Primary Hub', downstream_benefit: 'Power for Central Water & North Grid' },
-  { id: 'pwr-4', name: 'Solar/BESS Microgrid Hub', sector: 'PWR', lat: 16.535, lng: 81.470, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 8, backup_hours_left: 8, repair_time_hrs: 3, repair_cost: 35, capacity: '25 MW / 50 MWh BESS', downstream_benefit: 'Emergency Islanding Backup' },
-  { id: 'pwr-2', name: 'Grid Substation Beta', sector: 'PWR', lat: 16.495, lng: 81.595, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 5, repair_cost: 65, capacity: '132 kV Regional Feeder', downstream_benefit: 'South District & Hospital Feeder' },
-  { id: 'pwr-5', name: 'West Harbor Substation', sector: 'PWR', lat: 16.480, lng: 81.450, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 4, repair_cost: 45, capacity: '66 kV Harbor Feed', downstream_benefit: 'Port Pumping & Cranes' },
-  { id: 'wtr-5', name: 'River Intake Sluice Gate', sector: 'WTR', lat: 16.590, lng: 81.465, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 1, backup_hours_left: 1, repair_time_hrs: 4, repair_cost: 30, capacity: 'Flood Control Gate', downstream_benefit: 'Hydraulic Head Pressure' },
-  { id: 'wtr-1', name: 'Central Water Treatment Plant', sector: 'WTR', lat: 16.555, lng: 81.480, region: 'bhimavaram', status: 'operational', criticality: 5, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 5, repair_cost: 60, capacity: '120 MLD River Intake', downstream_benefit: 'Supplies 140,000 Citizens & Hospitals' },
-  { id: 'wtr-2', name: 'North Booster Pumping Station', sector: 'WTR', lat: 16.585, lng: 81.520, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 4, repair_cost: 35, capacity: '45 MLD Booster', downstream_benefit: 'Pressurizes North Medical Zone' },
-  { id: 'wtr-3', name: 'South Water Reservoir & Tank', sector: 'WTR', lat: 16.480, lng: 81.530, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 6, backup_hours_left: 6, repair_time_hrs: 3, repair_cost: 25, capacity: '80 ML Gravity Tank', downstream_benefit: 'Gravity Backup for South Core' },
-  { id: 'wtr-4', name: 'District Potable Distribution', sector: 'WTR', lat: 16.520, lng: 81.575, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 1, backup_hours_left: 1, repair_time_hrs: 3, repair_cost: 30, capacity: 'Primary Pipeline Grid', downstream_benefit: 'Feeds Dialysis & Apex Hospital' },
-  { id: 'med-1', name: 'Apex Multi-Specialty Hospital', sector: 'MED', lat: 16.530, lng: 81.550, region: 'bhimavaram', status: 'operational', criticality: 5, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 6, repair_cost: 95, capacity: '1,200 Beds / 80 ICU', downstream_benefit: 'Level 1 Trauma & Surgical Hub' },
-  { id: 'med-2', name: 'Trauma & Dialysis Center', sector: 'MED', lat: 16.550, lng: 81.590, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 4, repair_cost: 45, capacity: '350 Beds / 40 Dialysis', downstream_benefit: 'Emergency Dialysis Units' },
-  { id: 'med-3', name: 'District Community Clinic', sector: 'MED', lat: 16.485, lng: 81.575, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 3, repair_cost: 25, capacity: '150 Beds Clinic', downstream_benefit: 'First-aid triage & quarantine' },
-  { id: 'med-4', name: 'Medical Cold Storage Facility', sector: 'MED', lat: 16.525, lng: 81.500, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 5, backup_hours_left: 5, repair_time_hrs: 3, repair_cost: 40, capacity: '10,000 Vaccine/Blood Units', downstream_benefit: 'Vaccine & Anti-venom bank' },
-  { id: 'tel-1', name: 'Central Optical Fiber Exchange', sector: 'TEL', lat: 16.520, lng: 81.525, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 4, repair_cost: 50, capacity: '100 Gbps Backbone', downstream_benefit: 'Backhaul for Dispatch & Banks' },
-  { id: 'tel-2', name: 'North Cellular Tower Alpha', sector: 'TEL', lat: 16.565, lng: 81.540, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 2, repair_cost: 20, capacity: '5G/4G Cell Mast', downstream_benefit: 'Civilian Emergency Alerting' },
-  { id: 'tel-3', name: 'South Cellular Tower Beta', sector: 'TEL', lat: 16.470, lng: 81.550, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 2, repair_cost: 20, capacity: '5G/4G Cell Mast', downstream_benefit: 'South Sector Mobile Comms' },
-  { id: 'tel-4', name: 'Emergency Dispatch Radio Trunk', sector: 'TEL', lat: 16.538, lng: 81.570, region: 'bhimavaram', status: 'operational', criticality: 5, backup_cap_hours: 6, backup_hours_left: 6, repair_time_hrs: 5, repair_cost: 55, capacity: 'TETRA Radio System', downstream_benefit: 'Ambulance, Police & Fire 911' },
-  { id: 'trn-1', name: 'Emergency Transit Depot', sector: 'TRN', lat: 16.500, lng: 81.515, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 3, repair_cost: 35, capacity: '60 Ambulances & Buses', downstream_benefit: 'Evacuation Fleet Command' },
-  { id: 'trn-2', name: 'Metro Traffic Signal Hub', sector: 'TRN', lat: 16.540, lng: 81.510, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 3, repair_cost: 30, capacity: '120 Controlled Junctions', downstream_benefit: 'Green Corridor Traffic Routing' },
-  { id: 'trn-3', name: 'North River Arterial Bridge', sector: 'TRN', lat: 16.575, lng: 81.505, region: 'bhimavaram', status: 'operational', criticality: 4, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 8, repair_cost: 90, capacity: '4-Lane Evacuation Span', downstream_benefit: 'Main North Evacuation Route' },
-  { id: 'trn-4', name: 'Logistics Relief Yard', sector: 'TRN', lat: 16.460, lng: 81.610, region: 'bhimavaram', status: 'operational', criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 4, repair_cost: 40, capacity: 'Heavy Truck Staging', downstream_benefit: 'Food & Relief Distribution' }
+  // Healthcare Sector
+  { id: 'med-1', name: '[DEMO] Apex Multi-Specialty Hospital', sector: 'MED', lat: 16.530, lng: 81.525, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 6, repair_cost: 95, capacity: '1,200 Beds / 80 ICU', downstream_benefit: 'Level 1 Trauma & Surgical Hub' },
+  { id: 'med-2', name: '[DEMO] Trauma & Dialysis Center', sector: 'MED', lat: 16.550, lng: 81.540, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 4, repair_cost: 45, capacity: '350 Beds / 40 Dialysis', downstream_benefit: 'Emergency Dialysis Units' },
+  { id: 'med-3', name: '[DEMO] District Community Clinic', sector: 'MED', lat: 16.485, lng: 81.520, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 3, repair_cost: 25, capacity: '150 Beds Clinic', downstream_benefit: 'First-aid Triage & Quarantine' },
+  { id: 'med-4', name: '[DEMO] Medical Cold Storage Facility', sector: 'MED', lat: 16.525, lng: 81.500, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 5, backup_hours_left: 5, repair_time_hrs: 3, repair_cost: 40, capacity: '10,000 Vaccine/Blood Units', downstream_benefit: 'Vaccine & Anti-Venom Bank' },
+
+  // Telecom Sector
+  { id: 'tel-1', name: '[DEMO] Central Optical Fiber Exchange', sector: 'TEL', lat: 16.520, lng: 81.525, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 4, repair_cost: 50, capacity: '100 Gbps Backbone', downstream_benefit: 'Backhaul for Dispatch & Civic Banking' },
+  { id: 'tel-2', name: '[DEMO] North Cellular Tower Alpha', sector: 'TEL', lat: 16.565, lng: 81.535, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 2, repair_cost: 20, capacity: '5G/4G Cell Mast', downstream_benefit: 'Civilian Emergency Alerting' },
+  { id: 'tel-3', name: '[DEMO] South Cellular Tower Beta', sector: 'TEL', lat: 16.470, lng: 81.530, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 2, repair_cost: 20, capacity: '5G/4G Cell Mast', downstream_benefit: 'South Sector Mobile Comms' },
+  { id: 'tel-4', name: '[DEMO] Emergency Dispatch Radio Trunk', sector: 'TEL', lat: 16.538, lng: 81.532, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 6, backup_hours_left: 6, repair_time_hrs: 5, repair_cost: 55, capacity: 'TETRA Radio System', downstream_benefit: 'Ambulance, Police & Fire 911 Dispatch' },
+
+  // Transport Sector
+  { id: 'trn-1', name: '[DEMO] Emergency Transit Depot', sector: 'TRN', lat: 16.500, lng: 81.515, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 3, repair_cost: 35, capacity: '60 Ambulances & Buses', downstream_benefit: 'Evacuation Fleet Command' },
+  { id: 'trn-2', name: '[DEMO] Metro Traffic Signal Control Hub', sector: 'TRN', lat: 16.540, lng: 81.510, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 3, repair_cost: 30, capacity: '120 Controlled Junctions', downstream_benefit: 'Green Corridor Emergency Routing' },
+  { id: 'trn-3', name: '[DEMO] North River Arterial Bridge', sector: 'TRN', lat: 16.575, lng: 81.505, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 8, repair_cost: 90, capacity: '4-Lane Evacuation Span', downstream_benefit: 'Main North Evacuation & Repair Route' },
+  { id: 'trn-4', name: '[DEMO] Logistics Relief Yard', sector: 'TRN', lat: 16.490, lng: 81.540, region: 'bhimavaram', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 4, repair_cost: 40, capacity: 'Heavy Truck Staging', downstream_benefit: 'Food & Relief Supply Distribution' },
+
+  // --- PALAKOLLU REGIONAL DEMONSTRATION DATASET (10 Demonstration Assets) ---
+  { id: 'pwr-pk-1', name: '[DEMO] Palakollu 132kV Primary Substation', sector: 'PWR', lat: 16.5320, lng: 81.7240, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 8, repair_cost: 100, capacity: '132 kV Primary Hub', downstream_benefit: 'Powers Palakollu Municipality & Hospital' },
+  { id: 'pwr-pk-2', name: '[DEMO] Palakollu East Feeder Substation', sector: 'PWR', lat: 16.5180, lng: 81.7380, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 5, repair_cost: 60, capacity: '33 kV Rural Grid', downstream_benefit: 'Feeds East Water Works & Telecom' },
+  { id: 'wtr-pk-1', name: '[DEMO] Palakollu Water Treatment Plant', sector: 'WTR', lat: 16.5260, lng: 81.7210, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 6, repair_cost: 50, capacity: '40 MLD Filter Plant', downstream_benefit: 'Potable Water for Palakollu Area' },
+  { id: 'wtr-pk-2', name: '[DEMO] Palakollu Elevated Storage Reservoir', sector: 'WTR', lat: 16.5350, lng: 81.7350, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 6, backup_hours_left: 6, repair_time_hrs: 3, repair_cost: 30, capacity: '25 ML Gravity Tank', downstream_benefit: 'Hospital Emergency Water Pressure' },
+  { id: 'med-pk-1', name: '[DEMO] Palakollu Area Government Hospital', sector: 'MED', lat: 16.5280, lng: 81.7310, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 5, backup_cap_hours: 6, backup_hours_left: 6, repair_time_hrs: 5, repair_cost: 90, capacity: '400 Beds / 25 ICU', downstream_benefit: 'Primary Regional Trauma & Medical Hub' },
+  { id: 'med-pk-2', name: '[DEMO] Palakollu Community Health Center', sector: 'MED', lat: 16.5210, lng: 81.7250, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 3, backup_hours_left: 3, repair_time_hrs: 3, repair_cost: 25, capacity: '100 Beds Clinic', downstream_benefit: 'Local Outpatient & Triage' },
+  { id: 'tel-pk-1', name: '[DEMO] Palakollu Central Telecom Exchange', sector: 'TEL', lat: 16.5290, lng: 81.7280, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 4, backup_hours_left: 4, repair_time_hrs: 3, repair_cost: 40, capacity: 'Fiber Backbone Node', downstream_benefit: 'Civic Comms & Emergency Dispatch' },
+  { id: 'tel-pk-2', name: '[DEMO] Palakollu Emergency Cellular Mast', sector: 'TEL', lat: 16.5370, lng: 81.7410, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 3, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 2, repair_cost: 20, capacity: '5G/4G Cell Mast', downstream_benefit: 'Public Cellular Alerting' },
+  { id: 'trn-pk-1', name: '[DEMO] Palakollu RTC Transit Terminal', sector: 'TRN', lat: 16.5240, lng: 81.7270, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 2, backup_hours_left: 2, repair_time_hrs: 4, repair_cost: 40, capacity: '45 Rescue Buses & Ambulances', downstream_benefit: 'Evacuation Transit Hub' },
+  { id: 'trn-pk-2', name: '[DEMO] Palakollu Canal Arterial Bridge', sector: 'TRN', lat: 16.5310, lng: 81.7190, region: 'palakollu', status: 'operational', operational_capacity: 100.0, criticality: 4, backup_cap_hours: 0, backup_hours_left: 0, repair_time_hrs: 7, repair_cost: 75, capacity: '2-Lane Arterial Link', downstream_benefit: 'Primary West-East Evacuation Corridor' }
 ];
 
+// ============================================================================
+// DIRECTED DEPENDENCY EDGES
+// ============================================================================
 const INITIAL_EDGES = [
+  // Bhimavaram Edges
+  { from_asset_id: 'pwr-3', to_asset_id: 'pwr-1', dependency_type: 'HVDC Grid Intertie', weight: 1.0, from: 'pwr-3', to: 'pwr-1', type: 'HVDC Grid Intertie' },
+  { from_asset_id: 'pwr-3', to_asset_id: 'pwr-2', dependency_type: 'HVDC Grid Intertie', weight: 1.0, from: 'pwr-3', to: 'pwr-2', type: 'HVDC Grid Intertie' },
+  { from_asset_id: 'pwr-3', to_asset_id: 'pwr-5', dependency_type: '66kV Line', weight: 0.8, from: 'pwr-3', to: 'pwr-5', type: '66kV Line' },
+  { from_asset_id: 'pwr-1', to_asset_id: 'wtr-1', dependency_type: 'High Voltage Feed', weight: 1.0, from: 'pwr-1', to: 'wtr-1', type: 'High Voltage Feed' },
+  { from_asset_id: 'pwr-1', to_asset_id: 'wtr-2', dependency_type: 'Pump Power', weight: 0.9, from: 'pwr-1', to: 'wtr-2', type: 'Pump Power' },
+  { from_asset_id: 'pwr-1', to_asset_id: 'tel-2', dependency_type: 'Mast Power', weight: 0.8, from: 'pwr-1', to: 'tel-2', type: 'Mast Power' },
+  { from_asset_id: 'pwr-1', to_asset_id: 'trn-2', dependency_type: 'Signals Power', weight: 0.8, from: 'pwr-1', to: 'trn-2', type: 'Signals Power' },
+  { from_asset_id: 'pwr-2', to_asset_id: 'med-1', dependency_type: 'Primary Feeder', weight: 1.0, from: 'pwr-2', to: 'med-1', type: 'Primary Feeder' },
+  { from_asset_id: 'pwr-2', to_asset_id: 'wtr-3', dependency_type: 'Pump Power', weight: 0.9, from: 'pwr-2', to: 'wtr-3', type: 'Pump Power' },
+  { from_asset_id: 'pwr-2', to_asset_id: 'tel-1', dependency_type: 'Exchange Feed', weight: 1.0, from: 'pwr-2', to: 'tel-1', type: 'Exchange Feed' },
+  { from_asset_id: 'pwr-2', to_asset_id: 'tel-3', dependency_type: 'Mast Power', weight: 0.8, from: 'pwr-2', to: 'tel-3', type: 'Mast Power' },
+  { from_asset_id: 'pwr-4', to_asset_id: 'med-1', dependency_type: 'Microgrid Auxiliary Backup', weight: 0.7, from: 'pwr-4', to: 'med-1', type: 'Microgrid Auxiliary Backup' },
+  { from_asset_id: 'pwr-4', to_asset_id: 'med-4', dependency_type: 'Cold Storage Dedicated Feed', weight: 0.9, from: 'pwr-4', to: 'med-4', type: 'Cold Storage Dedicated Feed' },
+  { from_asset_id: 'wtr-5', to_asset_id: 'wtr-1', dependency_type: 'Raw Water Intake', weight: 1.0, from: 'wtr-5', to: 'wtr-1', type: 'Raw Water Intake' },
+  { from_asset_id: 'wtr-1', to_asset_id: 'wtr-2', dependency_type: 'Main Treated Conduit', weight: 1.0, from: 'wtr-1', to: 'wtr-2', type: 'Main Treated Conduit' },
+  { from_asset_id: 'wtr-2', to_asset_id: 'wtr-4', dependency_type: 'Distribution Pipeline', weight: 1.0, from: 'wtr-2', to: 'wtr-4', type: 'Distribution Pipeline' },
+  { from_asset_id: 'wtr-4', to_asset_id: 'med-1', dependency_type: 'Hospital Clean Water Supply', weight: 1.0, from: 'wtr-4', to: 'med-1', type: 'Hospital Clean Water Supply' },
+  { from_asset_id: 'wtr-4', to_asset_id: 'med-2', dependency_type: 'Dialysis Water Supply', weight: 1.0, from: 'wtr-4', to: 'med-2', type: 'Dialysis Water Supply' },
+  { from_asset_id: 'wtr-3', to_asset_id: 'trn-1', dependency_type: 'Depot Fire Suppression Supply', weight: 0.6, from: 'wtr-3', to: 'trn-1', type: 'Depot Fire Suppression Supply' },
+  { from_asset_id: 'tel-1', to_asset_id: 'tel-4', dependency_type: 'Dispatch Backbone Link', weight: 1.0, from: 'tel-1', to: 'tel-4', type: 'Dispatch Backbone Link' },
+  { from_asset_id: 'tel-1', to_asset_id: 'tel-2', dependency_type: 'Fiber Trunk', weight: 0.9, from: 'tel-1', to: 'tel-2', type: 'Fiber Trunk' },
+  { from_asset_id: 'tel-4', to_asset_id: 'med-1', dependency_type: '911 Emergency Telemetry', weight: 0.9, from: 'tel-4', to: 'med-1', type: '911 Emergency Telemetry' },
+  { from_asset_id: 'tel-4', to_asset_id: 'trn-1', dependency_type: 'CAD Fleet Telemetry', weight: 0.8, from: 'tel-4', to: 'trn-1', type: 'CAD Fleet Telemetry' },
+  { from_asset_id: 'tel-2', to_asset_id: 'med-2', dependency_type: 'Clinic Comms Link', weight: 0.7, from: 'tel-2', to: 'med-2', type: 'Clinic Comms Link' },
+  { from_asset_id: 'trn-2', to_asset_id: 'trn-3', dependency_type: 'Corridor Signal Control', weight: 0.8, from: 'trn-2', to: 'trn-3', type: 'Corridor Signal Control' },
+  { from_asset_id: 'trn-1', to_asset_id: 'med-1', dependency_type: 'Ambulance Response Route', weight: 0.9, from: 'trn-1', to: 'med-1', type: 'Ambulance Response Route' },
+  { from_asset_id: 'trn-3', to_asset_id: 'pwr-1', dependency_type: 'Emergency Repair Crew Access', weight: 0.9, from: 'trn-3', to: 'pwr-1', type: 'Emergency Repair Crew Access' },
 
-    { from: 'pwr-pk-1', to: 'wtr-pk-1', type: 'power' },
-    { from: 'pwr-pk-1', to: 'med-pk-1', type: 'power' },
-    { from: 'pwr-pk-1', to: 'tel-pk-1', type: 'power' },
-    { from: 'tel-pk-1', to: 'med-pk-1', type: 'comms' },
-
-  { from_asset_id: 'pwr-3', to_asset_id: 'pwr-1', dependency_type: 'HVDC Grid' },
-  { from_asset_id: 'pwr-3', to_asset_id: 'pwr-2', dependency_type: 'HVDC Grid' },
-  { from_asset_id: 'pwr-3', to_asset_id: 'pwr-5', dependency_type: '66kV Line' },
-  { from_asset_id: 'pwr-1', to_asset_id: 'wtr-1', dependency_type: 'High Voltage Feed' },
-  { from_asset_id: 'pwr-1', to_asset_id: 'wtr-2', dependency_type: 'Pump Power' },
-  { from_asset_id: 'pwr-1', to_asset_id: 'tel-2', dependency_type: 'Mast Power' },
-  { from_asset_id: 'pwr-1', to_asset_id: 'trn-2', dependency_type: 'Signals Power' },
-  { from_asset_id: 'pwr-2', to_asset_id: 'med-1', dependency_type: 'Primary Feeder' },
-  { from_asset_id: 'pwr-2', to_asset_id: 'wtr-3', dependency_type: 'Pump Power' },
-  { from_asset_id: 'pwr-2', to_asset_id: 'tel-1', dependency_type: 'Exchange Feed' },
-  { from_asset_id: 'pwr-2', to_asset_id: 'tel-3', dependency_type: 'Mast Power' },
-  { from_asset_id: 'pwr-4', to_asset_id: 'med-1', dependency_type: 'Microgrid Auxiliary' },
-  { from_asset_id: 'pwr-4', to_asset_id: 'med-4', dependency_type: 'Cold Storage Feeder' },
-  { from_asset_id: 'wtr-5', to_asset_id: 'wtr-1', dependency_type: 'Raw Water Intake' },
-  { from_asset_id: 'wtr-1', to_asset_id: 'wtr-2', dependency_type: 'Main Conduit' },
-  { from_asset_id: 'wtr-2', to_asset_id: 'wtr-4', dependency_type: 'Distribution Pipe' },
-  { from_asset_id: 'wtr-4', to_asset_id: 'med-1', dependency_type: 'Clean Water Feed' },
-  { from_asset_id: 'wtr-4', to_asset_id: 'med-2', dependency_type: 'Dialysis Water Supply' },
-  { from_asset_id: 'wtr-3', to_asset_id: 'trn-1', dependency_type: 'Depot Supply' },
-  { from_asset_id: 'tel-1', to_asset_id: 'tel-4', dependency_type: 'Dispatch Backbone' },
-  { from_asset_id: 'tel-1', to_asset_id: 'tel-2', dependency_type: 'Fiber Trunk' },
-  { from_asset_id: 'tel-4', to_asset_id: 'med-1', dependency_type: '911 Emergency Line' },
-  { from_asset_id: 'tel-4', to_asset_id: 'trn-1', dependency_type: 'CAD Telemetry' },
-  { from_asset_id: 'tel-2', to_asset_id: 'med-2', dependency_type: 'Telemetry' },
-  { from_asset_id: 'trn-2', to_asset_id: 'trn-3', dependency_type: 'Corridor Control' },
-  { from_asset_id: 'trn-1', to_asset_id: 'med-1', dependency_type: 'Ambulance Route' }
+  // Palakollu Edges
+  { from_asset_id: 'pwr-pk-1', to_asset_id: 'wtr-pk-1', dependency_type: 'Primary Pump Power', weight: 1.0, from: 'pwr-pk-1', to: 'wtr-pk-1', type: 'Primary Pump Power' },
+  { from_asset_id: 'pwr-pk-1', to_asset_id: 'med-pk-1', dependency_type: 'Hospital Main Feeder', weight: 1.0, from: 'pwr-pk-1', to: 'med-pk-1', type: 'Hospital Main Feeder' },
+  { from_asset_id: 'pwr-pk-1', to_asset_id: 'tel-pk-1', dependency_type: 'Exchange Feed', weight: 1.0, from: 'pwr-pk-1', to: 'tel-pk-1', type: 'Exchange Feed' },
+  { from_asset_id: 'pwr-pk-2', to_asset_id: 'wtr-pk-2', dependency_type: 'Reservoir Pump Power', weight: 0.9, from: 'pwr-pk-2', to: 'wtr-pk-2', type: 'Reservoir Pump Power' },
+  { from_asset_id: 'pwr-pk-2', to_asset_id: 'tel-pk-2', dependency_type: 'Cell Mast Power', weight: 0.8, from: 'pwr-pk-2', to: 'tel-pk-2', type: 'Cell Mast Power' },
+  { from_asset_id: 'wtr-pk-1', to_asset_id: 'wtr-pk-2', dependency_type: 'Treated Water Line', weight: 1.0, from: 'wtr-pk-1', to: 'wtr-pk-2', type: 'Treated Water Line' },
+  { from_asset_id: 'wtr-pk-2', to_asset_id: 'med-pk-1', dependency_type: 'Hospital Potable Supply', weight: 1.0, from: 'wtr-pk-2', to: 'med-pk-1', type: 'Hospital Potable Supply' },
+  { from_asset_id: 'tel-pk-1', to_asset_id: 'med-pk-1', dependency_type: 'Emergency Telemetry', weight: 0.9, from: 'tel-pk-1', to: 'med-pk-1', type: 'Emergency Telemetry' },
+  { from_asset_id: 'tel-pk-1', to_asset_id: 'trn-pk-1', dependency_type: 'Fleet CAD Comms', weight: 0.8, from: 'tel-pk-1', to: 'trn-pk-1', type: 'Fleet CAD Comms' },
+  { from_asset_id: 'trn-pk-2', to_asset_id: 'med-pk-1', dependency_type: 'Primary Bridge Access', weight: 0.9, from: 'trn-pk-2', to: 'med-pk-1', type: 'Primary Bridge Access' }
 ];
 
 const SECTOR_META = {
@@ -117,7 +162,9 @@ const SECTOR_META = {
   TRN: { name: 'Transport & Evac', color: '#10b981', badgeClass: 'badge-trn', icon: 'truck' }
 };
 
-// Initialization
+// ============================================================================
+// INITIALIZATION ON DOM READY
+// ============================================================================
 document.addEventListener('DOMContentLoaded', () => {
   cloneInitialState();
   initNavigation();
@@ -126,9 +173,21 @@ document.addEventListener('DOMContentLoaded', () => {
   initScenarioHandlers();
   initInspectorDrawer();
   initAnalyticsCharts();
+  
+  // Synchronously calculate and display simulation state on initial load
   fetchSimulationState();
-  lucide.createIcons();
-  setTimeout(updateResourcePlanner, 500);
+
+  if (window.lucide) lucide.createIcons();
+  setTimeout(updateResourcePlanner, 400);
+
+  // Dismiss intro splash smoothly
+  const splash = document.getElementById('introSplash');
+  if (splash) {
+    setTimeout(() => {
+      splash.style.opacity = '0';
+      setTimeout(() => splash.remove(), 600);
+    }, 400);
+  }
 });
 
 function cloneInitialState() {
@@ -136,19 +195,18 @@ function cloneInitialState() {
   state.edges = JSON.parse(JSON.stringify(INITIAL_EDGES));
 }
 
-
 window.activeSectorLayers = { 'PWR': true, 'WTR': true, 'MED': true, 'TEL': true, 'TRN': true };
 
 window.toggleSectorLayer = function(sector) {
-    activeSectorLayers[sector] = !activeSectorLayers[sector];
-    renderMapMarkers();
-    showToast(`GIS Layer: ${sector} infrastructure markers ${activeSectorLayers[sector] ? 'enabled' : 'disabled'}.`, 'info');
-}
+  activeSectorLayers[sector] = !activeSectorLayers[sector];
+  renderMapMarkers();
+  showToast(`GIS Layer: ${sector} infrastructure markers ${activeSectorLayers[sector] ? 'enabled' : 'disabled'}.`, 'info');
+};
 
-// -------------------------------------------------------------
+// ============================================================================
 // TOAST NOTIFICATION SYSTEM
-// -------------------------------------------------------------
-function showToast(message, type = 'info', duration = 4000) {
+// ============================================================================
+function showToast(message, type = 'info', duration = 3500) {
   const container = document.getElementById('toastContainer');
   if (!container) return;
 
@@ -159,20 +217,10 @@ function showToast(message, type = 'info', duration = 4000) {
     warning: 'bg-slate-900 border-amber-500/50 text-amber-300',
     danger: 'bg-slate-900 border-rose-500/50 text-rose-300'
   };
+  const icons = { info: 'ℹ️', success: '✅', warning: '⚠️', danger: '🚨' };
 
-  const icons = {
-    info: 'ℹ️',
-    success: '✅',
-    warning: '⚠️',
-    danger: '🚨'
-  };
-
-  toast.className = `flex items-center gap-3 p-4 rounded-xl shadow-2xl text-sm font-semibold pointer-events-auto transition-all transform scale-100 border ${typeStyles[type] || typeStyles.info}`;
-  toast.innerHTML = `
-    <span class="text-base">${icons[type] || '🔔'}</span>
-    <span class="flex-1">${message}</span>
-  `;
-
+  toast.className = `flex items-center gap-3 p-3.5 rounded-xl shadow-2xl text-xs font-semibold pointer-events-auto transition-all transform scale-100 border ${typeStyles[type] || typeStyles.info}`;
+  toast.innerHTML = `<span class="text-base">${icons[type] || '🔔'}</span><span class="flex-1">${message}</span>`;
   container.appendChild(toast);
 
   setTimeout(() => {
@@ -183,12 +231,11 @@ function showToast(message, type = 'info', duration = 4000) {
   }, duration);
 }
 
-// -------------------------------------------------------------
-// NAVIGATION
-// -------------------------------------------------------------
+// ============================================================================
+// NAVIGATION & VIEW SWITCHING
+// ============================================================================
 function initNavigation() {
-  const navBtns = document.querySelectorAll('.nav-tab-btn');
-  navBtns.forEach(btn => {
+  document.querySelectorAll('.nav-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const targetTab = btn.getAttribute('data-tab');
       switchTab(targetTab);
@@ -198,440 +245,244 @@ function initNavigation() {
 
 window.switchTab = function(tabName) {
   state.activeTab = tabName;
-
-  document.querySelectorAll('.nav-tab-btn').forEach(btn => {
-    if (btn.getAttribute('data-tab') === tabName) {
-      btn.classList.add('glass-nav-active', 'text-cyan-400', 'bg-cyan-500/10');
-      btn.classList.remove('text-slate-400');
-    } else {
-      btn.classList.remove('glass-nav-active', 'text-cyan-400', 'bg-cyan-500/10');
-      btn.classList.add('text-slate-400');
-    }
+  document.querySelectorAll('.nav-tab-btn').forEach(b => {
+    const isTarget = b.getAttribute('data-tab') === tabName;
+    b.className = isTarget
+      ? 'nav-tab-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold glass-nav-active text-cyan-400 transition text-left'
+      : 'nav-tab-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 transition text-left';
   });
 
   document.querySelectorAll('.tab-view').forEach(view => {
-    if (view.id === `view-${tabName}`) {
-      view.classList.remove('hidden');
-    } else {
-      view.classList.add('hidden');
-    }
+    view.classList.add('hidden');
+    view.classList.remove('flex');
   });
+
+  const activeView = document.getElementById(`view-${tabName}`);
+  if (activeView) {
+    if (['map', 'graph', 'workflow'].includes(tabName)) {
+      activeView.classList.remove('hidden');
+      activeView.classList.add('flex');
+    } else {
+      activeView.classList.remove('hidden');
+    }
+  }
 
   if (tabName === 'map' && state.leafletMap) {
     setTimeout(() => {
       state.leafletMap.invalidateSize();
       fitMapToAssets();
     }, 150);
-  } else if (tabName === 'analytics') {
-    setTimeout(updateAnalyticsCharts, 150);
   } else if (tabName === 'graph') {
     renderGraph();
-  } else if (tabName === 'workflow') {
-    updateWorkflowView();
+  } else if (tabName === 'assets') {
+    renderAssetInventoryTable();
+  } else if (tabName === 'analytics') {
+    updateAnalyticsCharts();
+  } else if (tabName === 'resource-planner') {
+    updateResourcePlanner();
   }
+
+  closeSidebar();
 };
 
-// -------------------------------------------------------------
-// GIS INFRASTRUCTURE MAP (ESRI CANVAS - ZERO API KEY)
-// -------------------------------------------------------------
+// ============================================================================
+// GIS INFRASTRUCTURE MAP (LEAFLET / ESRI CANVAS)
+// ============================================================================
 function initLeafletMap() {
-  const mapContainer = document.getElementById('leafletMapContainer');
-  if (!mapContainer) return;
+  const container = document.getElementById('leafletMapContainer');
+  if (!container || state.leafletMap) return;
 
   state.leafletMap = L.map('leafletMapContainer', {
-    zoomControl: true,
+    zoomControl: false,
     attributionControl: false
-  }).setView([16.535, 81.530], 12);
+  }).setView([16.535, 81.515], 13);
+
+  L.control.zoom({ position: 'bottomright' }).addTo(state.leafletMap);
 
   setBasemapStyle('dark');
-
-  const floodCoords = [
-    [16.615, 81.425],
-    [16.590, 81.460],
-    [16.565, 81.475],
-    [16.550, 81.505],
-    [16.575, 81.535],
-    [16.605, 81.515],
-    [16.620, 81.470]
-  ];
-
-  state.hazardLayer = L.polygon(floodCoords, {
-    color: '#06b6d4',
-    weight: 2,
-    dashArray: '6, 6',
-    fillColor: '#0284c7',
-    fillOpacity: 0.28
-  }).addTo(state.leafletMap);
-
-  state.hazardLayer.bindTooltip("⚠️ Active Riverine Flood Inundation Basin", {
-    permanent: false,
-    direction: 'center',
-    className: 'text-xs font-mono font-bold'
-  });
-
   renderMapMarkers();
-  setTimeout(fitMapToAssets, 200);
+  setTimeout(fitMapToAssets, 250);
+
   window.addEventListener('resize', () => {
-    if (state.activeTab === 'map') fitMapToAssets();
+    if (state.activeTab === 'map' && state.leafletMap) {
+      state.leafletMap.invalidateSize();
+    }
   });
 }
 
-function fitMapToAssets() {
-    if (!state.leafletMap) return;
-    const markers = Object.values(state.mapMarkers);
-    if (markers.length === 0) return;
-    
-    const bounds = L.latLngBounds();
-    markers.forEach(m => bounds.extend(m.getLatLng()));
-    state.leafletMap.fitBounds(bounds, { padding: [50, 50] });
-    showToast('Map viewport adjusted to fit currently visible regional assets.', 'info');
-}
 window.setBasemapStyle = function(styleType) {
   if (!state.leafletMap) return;
   if (state.baseTileGroup) state.leafletMap.removeLayer(state.baseTileGroup);
 
   if (styleType === 'dark') {
-    const base = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 });
-    const labels = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 });
-    state.baseTileGroup = L.layerGroup([base, labels]).addTo(state.leafletMap);
+    state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(state.leafletMap);
   } else if (styleType === 'satellite') {
     state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(state.leafletMap);
-  } else if (styleType === 'topo') {
+  } else {
     state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(state.leafletMap);
   }
 };
 
 function renderMapMarkers() {
-    if (!state.leafletMap) return;
-    Object.values(state.mapMarkers).forEach(m => state.leafletMap.removeLayer(m));
-    state.mapMarkers = {};
-  
-    let plottedCount = 0;
-    
-    state.assets.forEach(asset => {
-        // Always plot reported incidents first!
-        const isIncident = asset.id.startsWith('inc-');
-        
-        // 1. Check Sector Filter (ignore for custom incidents, or enforce? let's enforce if they have a sector)
-        if (!isIncident && !activeSectorLayers[asset.sector]) return;
-      
-        // 2. Check Coordinate Validity
-        if (typeof asset.lat !== 'number' || typeof asset.lng !== 'number') {
-            return;
-        }
+  if (!state.leafletMap) return;
 
-        // 3. Geographic / Regional Filter
-        let inRegion = false;
-        
-        if (state.searchCenter) {
-            // Distance-based search (Radius approx 5km ~ 0.05 deg)
-            const dist = Math.sqrt(Math.pow(asset.lat - state.searchCenter[0], 2) + Math.pow(asset.lng - state.searchCenter[1], 2));
-            if (dist <= 0.05 || isIncident) inRegion = true; 
-        } else {
-            // Standard Region-based search
-            let assetRegion = asset.region || (asset.lng >= 81.60 ? 'palakollu' : 'bhimavaram');
-            if (state.activeRegion === 'palakollu' && assetRegion === 'palakollu') inRegion = true;
-            else if ((state.activeRegion === 'empty' || state.activeRegion === 'kaza') && assetRegion === 'kaza') inRegion = true;
-            else if ((state.activeRegion === 'default' || state.activeRegion === 'bhimavaram') && assetRegion === 'bhimavaram') inRegion = true;
-            if (isIncident) inRegion = true; // Always show active custom incidents in region mode if they exist? No, only if they fall into the region!
-            if (isIncident && state.activeRegion !== 'custom') {
-                 // re-evaluate if it's in the current region
-                 if (state.activeRegion === 'palakollu' && asset.lng >= 81.60 && asset.lng <= 81.80) inRegion = true;
-                 else if ((state.activeRegion === 'default' || state.activeRegion === 'bhimavaram') && asset.lng < 81.60) inRegion = true;
-                 else inRegion = false;
-            }
-        }
-        
-        if (!inRegion) return;
-      
-        const colors = {
-            operational: asset.sector === 'PWR' ? '#f59e0b' : asset.sector === 'WTR' ? '#06b6d4' : asset.sector === 'MED' ? '#f43f5e' : asset.sector === 'TEL' ? '#a855f7' : '#10b981',
-            at_risk: '#fbbf24',
-            disrupted: '#ef4444'
-        };
-      
-        const markerColor = colors[asset.status] || colors.operational;
-        
-        let htmlContent = `<div style="background-color: ${markerColor}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid ${asset.status === 'disrupted' ? '#991b1b' : '#fff'}; box-shadow: 0 0 10px ${markerColor};"></div>`;
-        if (isIncident) {
-            htmlContent = `<div style="background-color: #ef4444; width: 20px; height: 20px; border-radius: 0%; transform: rotate(45deg); border: 2px solid #fff; box-shadow: 0 0 15px #ef4444; display: flex; align-items: center; justify-content: center;"><span style="transform: rotate(-45deg); font-size: 10px; font-weight: bold; color: white;">!</span></div>`;
-        }
-      
-        const svgIcon = L.divIcon({
-            className: 'custom-div-icon',
-            html: htmlContent,
-            iconSize: isIncident ? [20, 20] : [14, 14],
-            iconAnchor: isIncident ? [10, 10] : [7, 7]
-        });
-  
-        const marker = L.marker([asset.lat, asset.lng], { icon: svgIcon }).addTo(state.leafletMap);
-        plottedCount++;
-  
-        const popupContent = `
-            <div class="text-sm">
-                <div class="font-bold border-b border-slate-700 pb-1 mb-2">\[${asset.sector}\] ${asset.name}</div>
-                <div class="flex justify-between items-center mb-1"><span class="text-slate-400">Status:</span> <span class="${asset.status === 'operational' ? 'text-emerald-400' : asset.status === 'at_risk' ? 'text-amber-400' : 'text-rose-400'} font-bold uppercase text-[10px]">${asset.status.replace('_', ' ')}</span></div>
-                <div class="mb-1"><span class="text-slate-400">Criticality:</span> ${'&#9733;'.repeat(asset.criticality)}</div>
-                ${asset.failure_reason ? `<div class="mt-2 text-xs text-rose-300 bg-rose-950/50 p-1.5 rounded border border-rose-900/50"><strong>Cause:</strong> ${asset.failure_reason}</div>` : ''}
-                <div class="pt-1 mt-2">
-                    <button onclick="selectAndInspectAsset('${asset.id}')" class="w-full py-1.5 px-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition shadow">
-                        Inspect in Live Telemetry &rarr;
-                    </button>
-                </div>
-            </div>
-        `;
-  
-        marker.bindPopup(popupContent, { maxWidth: 280 });
-        marker.on('click', () => selectAndInspectAsset(asset.id));
-        state.mapMarkers[asset.id] = marker;
-    });
-}
-function initDependencyGraph() {
-  const svg = document.getElementById('dependencyGraphSvg');
-    if (!svg) return;
-    const baseW = 1120;
-    const baseH = 680;
-    svg.setAttribute('viewBox', `0 0 ${baseW} ${baseH}`);
-    svg.style.width = `${baseW * state.graphZoom}px`;
-    svg.style.height = `${baseH * state.graphZoom}px`;
-    svg.style.minWidth = "100%";
-    svg.style.minHeight = "100%";
-    svg.innerHTML = '';
+  // Clear existing markers
+  Object.values(state.mapMarkers).forEach(m => state.leafletMap.removeLayer(m));
+  state.mapMarkers = {};
 
-  // Arrow markers in defs
-  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-  defs.innerHTML = `
-    <marker id="arrow-normal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="rgba(56, 189, 248, 0.7)" />
-    </marker>
-    <marker id="arrow-risk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#f59e0b" />
-    </marker>
-    <marker id="arrow-broken" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#f43f5e" />
-    </marker>
-    <marker id="arrow-highlight" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#38bdf8" />
-    </marker>
-  `;
-  svg.appendChild(defs);
+  let plottedCount = 0;
 
-  // Column Lane Configuration
-  const columns = {
-    PWR: { x: 115, label: 'Power Grid (PWR)', color: '#f59e0b', count: 0 },
-    WTR: { x: 345, label: 'Water & Sanitation (WTR)', color: '#06b6d4', count: 0 },
-    MED: { x: 575, label: 'Healthcare & Trauma (MED)', color: '#f43f5e', count: 0 },
-    TEL: { x: 805, label: 'Telecom & Comms (TEL)', color: '#a855f7', count: 0 },
-    TRN: { x: 1005, label: 'Transport & Evac (TRN)', color: '#10b981', count: 0 }
-  };
+  state.assets.forEach(asset => {
+    const isIncident = asset.id.startsWith('inc-');
 
-  const grouped = { PWR: [], WTR: [], MED: [], TEL: [], TRN: [] };
-  state.assets.forEach(a => {
-    if (grouped[a.sector]) {
-      grouped[a.sector].push(a);
-      columns[a.sector].count++;
-    }
-  });
+    // 1. Sector filter check
+    if (!isIncident && !activeSectorLayers[asset.sector]) return;
 
-  const nodePositions = {};
-  const cardW = 154;
-  const cardH = 58;
+    // 2. Coordinate validity check
+    if (typeof asset.lat !== 'number' || typeof asset.lng !== 'number') return;
 
-  // Compute node coordinates with generous vertical spacing (Zero overlap)
-  Object.keys(grouped).forEach(sector => {
-    const list = grouped[sector];
-    const colX = columns[sector].x;
-    const startY = 85;
-    const availableH = 570;
-    const spacing = availableH / Math.max(1, list.length);
-
-    list.forEach((asset, idx) => {
-      const centerY = startY + (spacing * idx) + (spacing / 2);
-      nodePositions[asset.id] = {
-        x: colX,
-        y: centerY,
-        asset
-      };
-    });
-  });
-
-  // Render Background Sector Lanes
-  Object.keys(columns).forEach(sec => {
-    const col = columns[sec];
-    const colG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    colG.innerHTML = `
-      <rect x="${col.x - cardW / 2 - 12}" y="25" width="${cardW + 24}" height="635" rx="14" fill="rgba(255,255,255,0.012)" stroke="rgba(255,255,255,0.05)" />
-      <rect x="${col.x - cardW / 2 - 8}" y="32" width="${cardW + 16}" height="28" rx="8" fill="rgba(15,23,42,0.85)" stroke="${col.color}" stroke-width="1" stroke-opacity="0.3" />
-      <text x="${col.x}" y="50" font-family="'JetBrains Mono', monospace" font-size="10.5" font-weight="700" fill="${col.color}" text-anchor="middle">${col.label}</text>
-    `;
-    svg.appendChild(colG);
-  });
-
-  // Edge Layer
-  const edgesG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-  edgesG.setAttribute('id', 'graphEdgesGroup');
-  svg.appendChild(edgesG);
-
-  state.edges.forEach((edge, edgeIdx) => {
-    const fromId = edge.from_asset_id || edge.from;
-    const toId = edge.to_asset_id || edge.to;
-    const from = nodePositions[fromId];
-    const to = nodePositions[toId];
-    if (!from || !to) return;
-
-    const fromAsset = from.asset;
-    const toAsset = to.asset;
-    const isBroken = fromAsset.status === 'disrupted';
-    const isAtRisk = toAsset.status === 'at_risk' || fromAsset.status === 'at_risk';
-
-    // Connect from right of source card to left of target card
-    const x1 = from.x + (cardW / 2);
-    const y1 = from.y;
-    const x2 = to.x - (cardW / 2);
-    const y2 = to.y;
-
-    const dx = x2 - x1;
-    const d = `M ${x1} ${y1} C ${x1 + Math.max(35, dx * 0.45)} ${y1}, ${x2 - Math.max(35, dx * 0.45)} ${y2}, ${x2} ${y2}`;
-
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('id', `edge-${fromId}-${toId}`);
-    path.setAttribute('data-from', fromId);
-    path.setAttribute('data-to', toId);
-    path.setAttribute('d', d);
-    path.setAttribute('fill', 'none');
-
-    if (isBroken) {
-      path.setAttribute('stroke', '#f43f5e');
-      path.setAttribute('stroke-width', '2.5');
-      path.setAttribute('stroke-dasharray', '6, 4');
-      path.setAttribute('class', 'edge-broken-animated');
-      path.setAttribute('marker-end', 'url(#arrow-broken)');
-    } else if (isAtRisk) {
-      path.setAttribute('stroke', '#f59e0b');
-      path.setAttribute('stroke-width', '2');
-      path.setAttribute('stroke-dasharray', '4, 3');
-      path.setAttribute('marker-end', 'url(#arrow-risk)');
+    // 3. Regional filtering
+    let inRegion = false;
+    if (state.searchCenter) {
+      const dist = Math.sqrt(Math.pow(asset.lat - state.searchCenter[0], 2) + Math.pow(asset.lng - state.searchCenter[1], 2));
+      if (dist <= 0.05 || isIncident) inRegion = true;
     } else {
-      path.setAttribute('stroke', 'rgba(56, 189, 248, 0.4)');
-      path.setAttribute('stroke-width', '1.5');
-      path.setAttribute('marker-end', 'url(#arrow-normal)');
+      if (state.activeRegion === 'palakollu' && asset.region === 'palakollu') inRegion = true;
+      else if (state.activeRegion === 'bhimavaram' && (asset.region === 'bhimavaram' || !asset.region)) inRegion = true;
+      else if (state.activeRegion === 'empty' && asset.region === 'empty') inRegion = true;
     }
 
-    // Title tooltip for hover
-    const titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-    titleEl.textContent = `${fromAsset.name} ➔ ${toAsset.name} (${edge.dependency_type})`;
-    path.appendChild(titleEl);
+    if (!inRegion) return;
 
-    edgesG.appendChild(path);
-  });
+    // Marker styling based on status and sector
+    const sectorMeta = SECTOR_META[asset.sector] || { color: '#06b6d4' };
+    let markerHtml = '';
 
-  // Node Layer
-  const nodesG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-  nodesG.setAttribute('id', 'graphNodesGroup');
-  svg.appendChild(nodesG);
+    if (isIncident) {
+      markerHtml = `<div style="background-color: #ef4444; width: 22px; height: 22px; border: 2px solid #fff; box-shadow: 0 0 15px #ef4444; display: flex; align-items: center; justify-content: center; transform: rotate(45deg);"><span style="transform: rotate(-45deg); font-size: 11px; font-weight: bold; color: white;">!</span></div>`;
+    } else if (asset.status === 'disrupted') {
+      markerHtml = `<div style="background-color: #ef4444; width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid #fff; box-shadow: 0 0 14px #ef4444, 0 0 4px #991b1b; animation: pulse 1.5s infinite;"></div>`;
+    } else if (asset.status === 'at_risk' || asset.status === 'degraded') {
+      markerHtml = `<div style="background-color: #f59e0b; width: 15px; height: 15px; border-radius: 50%; border: 2px dashed #fff; box-shadow: 0 0 12px #f59e0b;"></div>`;
+    } else {
+      markerHtml = `<div style="background-color: ${sectorMeta.color}; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 10px ${sectorMeta.color};"></div>`;
+    }
 
-  Object.values(nodePositions).forEach(pos => {
-    const a = pos.asset;
-    const meta = SECTOR_META[a.sector];
-    const isSelected = state.selectedAssetId === a.id;
+    const customIcon = L.divIcon({
+      className: 'custom-infra-div-icon',
+      html: markerHtml,
+      iconSize: isIncident ? [22, 22] : [16, 16],
+      iconAnchor: isIncident ? [11, 11] : [8, 8]
+    });
 
-    const nodeG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    nodeG.setAttribute('id', `node-${a.id}`);
-    nodeG.setAttribute('class', `graph-node-card ${isSelected ? 'selected-node' : ''}`);
+    const marker = L.marker([asset.lat, asset.lng], { icon: customIcon }).addTo(state.leafletMap);
+    plottedCount++;
 
-    const strokeColor = isSelected ? '#38bdf8' : (a.status === 'operational' ? meta.color : (a.status === 'at_risk' ? '#f59e0b' : '#f43f5e'));
-    const statusDotColor = a.status === 'operational' ? '#10b981' : (a.status === 'at_risk' ? '#f59e0b' : '#f43f5e');
-    const statusText = a.status === 'operational' ? 'NOM' : (a.status === 'at_risk' ? `${a.backup_hours_left}h` : 'OFF');
-
-    const cardLeft = pos.x - (cardW / 2);
-    const cardTop = pos.y - (cardH / 2);
-
-    nodeG.innerHTML = `
-      <!-- Card Body -->
-      <rect class="node-card-bg" x="${cardLeft}" y="${cardTop}" width="${cardW}" height="${cardH}" rx="10" fill="#0c1427" stroke="${strokeColor}" stroke-width="${isSelected ? '2.5' : '1.5'}" />
-      
-      <!-- Top Row: Sector Pill + Criticality + Status -->
-      <rect x="${cardLeft + 8}" y="${cardTop + 7}" width="28" height="13" rx="4" fill="${meta.color}" fill-opacity="0.2" stroke="${meta.color}" stroke-opacity="0.5" stroke-width="0.8" />
-      <text x="${cardLeft + 22}" y="${cardTop + 16.5}" font-family="'JetBrains Mono', monospace" font-size="8" font-weight="bold" fill="${meta.color}" text-anchor="middle">${a.sector}</text>
-      
-      <circle cx="${cardLeft + 44}" cy="${cardTop + 13.5}" r="3" fill="${statusDotColor}" />
-      <text x="${cardLeft + 52}" y="${cardTop + 16.5}" font-family="'JetBrains Mono', monospace" font-size="7.5" font-weight="bold" fill="${statusDotColor}">${statusText}</text>
-      
-      <text x="${cardLeft + cardW - 8}" y="${cardTop + 16.5}" font-family="'JetBrains Mono', monospace" font-size="8" fill="#fbbf24" text-anchor="end">${'★'.repeat(Math.min(5, a.criticality))}</text>
-      
-      <!-- Middle Row: Asset Name -->
-      <text x="${cardLeft + 8}" y="${cardTop + 33}" font-family="'Plus Jakarta Sans', sans-serif" font-size="10.5" font-weight="700" fill="#ffffff">${a.name.substring(0, 18)}</text>
-      
-      <!-- Bottom Row: Subtext / Fuel Info -->
-      <text x="${cardLeft + 8}" y="${cardTop + 47}" font-family="'JetBrains Mono', monospace" font-size="8" fill="#94a3b8">${a.backup_cap_hours > 0 ? `Reserve: ${a.backup_hours_left}h / ${a.backup_cap_hours}h` : a.capacity.substring(0, 20)}</text>
+    const statusBadgeClass = asset.status === 'operational' ? 'text-emerald-400' : (asset.status === 'disrupted' ? 'text-rose-400 font-bold' : 'text-amber-400 font-bold');
+    const popupContent = `
+      <div class="text-xs space-y-1.5 p-1 font-sans">
+        <div class="font-bold border-b border-slate-700 pb-1 flex items-center justify-between">
+          <span class="text-white">${asset.name}</span>
+          <span class="font-mono text-[10px] text-cyan-400">${asset.id}</span>
+        </div>
+        <div class="flex justify-between text-slate-300">
+          <span>Sector:</span> <strong class="text-white">${sectorMeta.name || asset.sector}</strong>
+        </div>
+        <div class="flex justify-between text-slate-300">
+          <span>Status:</span> <span class="${statusBadgeClass} uppercase text-[10px]">${asset.status.replace('_', ' ')} (${asset.operational_capacity || 100}%)</span>
+        </div>
+        <div class="flex justify-between text-slate-300">
+          <span>Criticality:</span> <span class="text-amber-400">${'★'.repeat(asset.criticality)}</span>
+        </div>
+        <div class="flex justify-between text-slate-300">
+          <span>Emergency Backup:</span> <span class="font-mono">${asset.backup_hours_left || 0}h / ${asset.backup_cap_hours || 0}h left</span>
+        </div>
+        ${asset.failure_reason ? `<div class="p-1.5 rounded bg-rose-950/60 border border-rose-800/60 text-rose-300 text-[11px]"><strong>Cause:</strong> ${asset.failure_reason}</div>` : ''}
+        <div class="pt-1.5">
+          <button onclick="selectAndInspectAsset('${asset.id}')" class="w-full py-1.5 px-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition shadow">
+            Inspect in Live Telemetry &rarr;
+          </button>
+        </div>
+      </div>
     `;
 
-    // Interactivity: Click to inspect
-    nodeG.onclick = () => selectAndInspectAsset(a.id);
-
-    // Hover Highlight Cascade
-    nodeG.onmouseenter = () => highlightNodeCascade(a.id);
-    nodeG.onmouseleave = () => resetGraphHighlight();
-
-    nodesG.appendChild(nodeG);
+    marker.bindPopup(popupContent, { maxWidth: 280 });
+    marker.on('click', () => selectAndInspectAsset(asset.id));
+    state.mapMarkers[asset.id] = marker;
   });
+
+  // Diagnostic overlay visibility management
+  const diag = document.getElementById('diagnosticOverlay');
+  if (plottedCount === 0) {
+    if (diag) {
+      diag.classList.remove('hidden');
+      diag.classList.add('flex');
+    }
+  } else {
+    if (diag) {
+      diag.classList.remove('flex');
+      diag.classList.add('hidden');
+    }
+  }
 }
 
-function highlightNodeCascade(targetId) {
-  const edges = document.querySelectorAll('#graphEdgesGroup path');
-  const nodes = document.querySelectorAll('#graphNodesGroup g');
-
-  const incomingIds = new Set();
-  const outgoingIds = new Set();
-
-  edges.forEach(edge => {
-    const from = edge.getAttribute('data-from');
-    const to = edge.getAttribute('data-to');
-
-    if (to === targetId) {
-      incomingIds.add(from);
-      edge.classList.add('edge-highlighted');
-      edge.setAttribute('marker-end', 'url(#arrow-highlight)');
-    } else if (from === targetId) {
-      outgoingIds.add(to);
-      edge.classList.add('edge-highlighted');
-      edge.setAttribute('marker-end', 'url(#arrow-highlight)');
+function fitMapToAssets() {
+  if (!state.leafletMap) return;
+  const markers = Object.values(state.mapMarkers);
+  if (markers.length > 0) {
+    const group = L.featureGroup(markers);
+    state.leafletMap.fitBounds(group.getBounds().pad(0.18), { animate: true, duration: 0.6 });
+  } else {
+    if (state.activeRegion === 'palakollu') {
+      state.leafletMap.setView([16.528, 81.728], 14);
+    } else if (state.activeRegion === 'bhimavaram') {
+      state.leafletMap.setView([16.535, 81.515], 13);
     } else {
-      edge.classList.add('edge-dimmed');
+      state.leafletMap.setView([16.42, 80.60], 12);
     }
-  });
-
-  nodes.forEach(node => {
-    const id = node.id.replace('node-', '');
-    if (id !== targetId && !incomingIds.has(id) && !outgoingIds.has(id)) {
-      node.classList.add('node-dimmed');
-    }
-  });
+  }
 }
 
-function resetGraphHighlight() {
-  const edges = document.querySelectorAll('#graphEdgesGroup path');
-  const nodes = document.querySelectorAll('#graphNodesGroup g');
+window.selectRegion = function(regionId) {
+  if (!state.leafletMap) return;
+  state.activeRegion = regionId;
+  state.selectedAssetId = null;
 
-  edges.forEach(edge => {
-    edge.classList.remove('edge-highlighted', 'edge-dimmed');
-    const fromId = edge.getAttribute('data-from');
-    const fromAsset = state.assets.find(a => a.id === fromId);
-    if (fromAsset && fromAsset.status === 'disrupted') {
-      edge.setAttribute('marker-end', 'url(#arrow-broken)');
-    } else {
-      edge.setAttribute('marker-end', 'url(#arrow-normal)');
-    }
-  });
+  const selector = document.getElementById('regionSelector');
+  if (selector) selector.value = regionId;
 
-  nodes.forEach(node => {
-    node.classList.remove('node-dimmed');
-  });
-}
+  if (regionId !== 'custom') {
+    state.searchCenter = null;
+    const optCustom = document.getElementById('optCustomRegion');
+    if (optCustom) optCustom.classList.add('hidden');
+  }
 
-// -------------------------------------------------------------
-// BACKEND REST API INTEGRATION WITH CLIENT ENGINE FALLBACK
-// -------------------------------------------------------------
+  // Clear inspector drawer
+  const ai = document.getElementById('assetInspector');
+  if (ai) ai.innerHTML = '<div class="p-4 text-xs text-slate-400">Select an asset from the map or list to inspect telemetry.</div>';
+
+  if (regionId === 'palakollu') {
+    state.leafletMap.setView([16.528, 81.728], 14);
+  } else if (regionId === 'bhimavaram') {
+    state.leafletMap.setView([16.535, 81.515], 13);
+  } else if (regionId === 'empty') {
+    state.leafletMap.setView([16.42, 80.60], 13);
+  }
+
+  // Recalculate simulation state for the newly selected region
+  fetchSimulationState();
+
+  const markerCount = Object.keys(state.mapMarkers).length;
+  if (markerCount === 0) {
+    showToast('No demonstration assets in selected bounding area.', 'warning');
+  } else {
+    showToast(`Region selected: ${regionId.toUpperCase()} (${markerCount} assets in scope).`, 'success');
+  }
+};
+
+// ============================================================================
+// SIMULATION ENGINE (DUAL-MODE FASTAPI / CLIENT FALLBACK)
+// ============================================================================
 async function fetchSimulationState() {
   const descEl = document.getElementById('scenarioDescriptionBanner');
 
@@ -642,9 +493,12 @@ async function fetchSimulationState() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           scenario_id: state.activeScenario,
+          region: state.activeRegion,
           time_hour: state.simTime,
           manual_fault_ids: Array.from(state.manualFaultIds),
-          repaired_ids: Array.from(state.repairedIds)
+          repaired_ids: Array.from(state.repairedIds),
+          cyclone_severity: state.cycloneSeverity,
+          surge_radius_km: state.cycloneSurgeKm
         })
       });
 
@@ -652,7 +506,7 @@ async function fetchSimulationState() {
         const data = await res.json();
         state.assets = data.assets;
         state.edges = data.edges;
-        if (descEl) descEl.textContent = `Active Hazard: ${data.scenario_name}. Cascade propagation at T+${data.sim_time_hour}h.`;
+        if (descEl) descEl.textContent = `Active Hazard: ${data.scenario_name}. Cascade status at T+${data.sim_time_hour}h.`;
         updateTopMetrics(data);
         renderMapMarkers();
         if (state.activeTab === 'graph') renderGraph();
@@ -660,169 +514,91 @@ async function fetchSimulationState() {
         fetchOptimizationPlan();
         updateAnalyticsCharts();
         updateWorkflowView();
-        selectAndInspectAsset(state.selectedAssetId);
+        if (state.selectedAssetId) selectAndInspectAsset(state.selectedAssetId);
         return;
       }
     } catch (e) {
-      console.warn('Backend API unavailable, using internal simulation engine fallback.', e);
+      console.warn('Backend API unreachable; switching seamlessly to internal deterministic simulation engine.', e);
     }
   }
 
-  // Client fallback
+  // Autonomous In-Browser Client Fallback Engine
   runLocalSimulation();
 }
 
-async function fetchOptimizationPlan() {
-  const tableBody = document.getElementById('recoveryQueueTableBody');
-  const engineTag = document.getElementById('optimizerEngineTag');
-  if (!tableBody) return;
-
-  if (API_BASE) {
-    try {
-      const faultParam = Array.from(state.manualFaultIds).join(',');
-      const repParam = Array.from(state.repairedIds).join(',');
-      const res = await fetch(`${API_BASE}/optimizer/solve?scenario_id=${state.activeScenario}&time_hour=${state.simTime}&fault_ids=${faultParam}&repaired_ids=${repParam}`, {
-        method: 'POST'
-      });
-      if (res.ok) {
-        const data = await res.json();
-        state.optimizationPlan = data;
-        if (engineTag) engineTag.textContent = 'Google OR-Tools MIP Solver (SCIP/CBC Branch & Bound)';
-        renderOptimizationTable(data.actions);
-        updateWorkflowStage5(data.actions);
-        return;
-      }
-    } catch (e) {
-      console.warn('Optimizer API fallback', e);
-    }
-  }
-
-  // Local mathematical heuristic fallback
-  if (engineTag) engineTag.textContent = 'DigiTwin Heuristic Objective Matrix (MIP Formula)';
-  runLocalOptimization();
-}
-
-function renderOptimizationTable(actions) {
-  const tableBody = document.getElementById('recoveryQueueTableBody');
-  if (!tableBody) return;
-
-  if (!actions || actions.length === 0) {
-    tableBody.innerHTML = `
-      <tr>
-        <td colspan="6" class="py-8 text-center text-slate-500 italic">
-          ✅ All 22 municipal infrastructure systems are operational. No restoration actions currently queued.
-        </td>
-      </tr>
-    `;
-    return;
-  }
-
-  tableBody.innerHTML = actions.map((item, idx) => {
-    const isTop = idx === 0;
-    const sectorMeta = SECTOR_META[item.sector] || { color: '#06b6d4', name: item.sector };
-    const rationale = getAssetPriorityRationale(item);
-
-    return `
-      <tr class="border-b border-slate-800/80 hover:bg-slate-800/40 transition ${isTop ? 'bg-cyan-950/20' : ''}">
-        <td class="py-3 px-3 font-mono font-bold text-center">
-          <span class="px-2 py-0.5 rounded ${isTop ? 'bg-cyan-500 text-slate-950 font-black' : 'bg-slate-800 text-slate-300'} text-xs">
-            #${item.priority_rank || idx + 1}
-          </span>
-        </td>
-        <td class="py-3 px-3">
-          <div class="font-bold text-white text-xs sm:text-sm flex items-center gap-2">
-            <span class="w-2.5 h-2.5 rounded-full" style="background-color: ${sectorMeta.color}"></span>
-            ${item.asset_name}
-          </div>
-          <div class="text-[11px] text-slate-400 mt-0.5">${item.recommended_action}</div>
-        </td>
-        <td class="py-3 px-3 font-mono text-center text-xs font-bold text-cyan-300">
-          ${Math.round(item.restoration_score)} pts
-        </td>
-        <td class="py-3 px-3 text-center text-xs text-amber-400 font-semibold">
-          +${item.downstream_beneficiaries_count} nodes
-        </td>
-        <td class="py-3 px-3 text-[11px] text-slate-300 max-w-xs">
-          ${rationale}
-        </td>
-        <td class="py-3 px-3 text-right">
-          <button onclick="simulateRepairAsset('${item.asset_id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${isTop ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'} transition shadow">
-            Simulate Repair
-          </button>
-        </td>
-      </tr>
-    `;
-  }).join('');
-}
-
-function getAssetPriorityRationale(item) {
-  if (item.sector === 'PWR') {
-    return `High-voltage grid backbone; unblocks ${item.downstream_beneficiaries_count} downstream water & hospital feeders.`;
-  } else if (item.sector === 'WTR') {
-    return `Critical water source; feeds dialysis clinic & supplies potable water for municipal health.`;
-  } else if (item.sector === 'MED') {
-    return `Level 1 Trauma center with 1,200 beds; high patient vulnerability prevents blackout casualties.`;
-  } else if (item.sector === 'TEL') {
-    return `Central communications backbone; powers 911 CAD emergency ambulance dispatch.`;
-  } else if (item.sector === 'TRN') {
-    return `Primary arterial bridge & evacuation transit corridor for field relief teams.`;
-  }
-  return `High-priority dependent asset unblocking municipal emergency response.`;
-}
-
-// -------------------------------------------------------------
-// LOCAL FALLBACK SIMULATION ENGINE
-// -------------------------------------------------------------
 function runLocalSimulation() {
   cloneInitialState();
   const descEl = document.getElementById('scenarioDescriptionBanner');
+  const isPalakollu = state.activeRegion === 'palakollu';
 
-  // Apply scenario baseline disruptions
+  // 1. Apply scenario baseline shocks
   if (state.activeScenario === 'flood') {
-    disruptAsset('pwr-1', 'Direct Flood Inundation');
-    disruptAsset('wtr-1', 'Pumping Pit Water Ingress');
-    disruptAsset('wtr-5', 'River Sluice Debris Blockage');
-    if (descEl) descEl.textContent = 'Active Hazard: Severe 100-Year Riverine Flood. Substation Alpha inundated, knocking out main feed to Water Treatment & North Grid.';
+    if (isPalakollu) {
+      disruptAsset('pwr-pk-1', 'Direct Flood Inundation of Switchyard');
+      disruptAsset('wtr-pk-1', 'Water Works Pumping Pit Flooding');
+    } else {
+      disruptAsset('pwr-1', 'Direct Flood Inundation of Switchyard');
+      disruptAsset('wtr-1', 'Pumping Pit Water Ingress & Motor Damage');
+      disruptAsset('wtr-5', 'River Sluice Debris Blockage & Silt Ingress');
+    }
+    if (descEl) descEl.textContent = 'Active Hazard: Severe 100-Year Riverine Flood (Godavari Basin). Substation flooded, knocking out main feed to Water Treatment & North Grid.';
   } else if (state.activeScenario === 'cyclone') {
-    disruptAsset('pwr-2', 'Gale Winds Transmission Line Severed');
-    disruptAsset('tel-1', 'Optical Backbone Sheared');
-    if (descEl) descEl.textContent = 'Active Hazard: Category 4 Cyclone. 140 km/h winds sheared Substation Beta high-voltage tower and severed Central Optical Fiber.';
+    if (isPalakollu) {
+      disruptAsset('pwr-pk-2', 'Gale Winds Transmission Line Severed');
+      disruptAsset('tel-pk-2', 'Cellular Mast Sheared by High Winds');
+      disruptAsset('trn-pk-2', 'Canal Bridge Debris Blockage');
+    } else {
+      if (state.cycloneSeverity === 'cat1') {
+        disruptAsset('tel-3', 'Cell Tower South-Beta Mast Damage');
+        disruptAsset('trn-2', 'Traffic Signals High Wind Trip');
+      } else if (state.cycloneSeverity === 'cat3') {
+        disruptAsset('pwr-2', 'Gale Winds High-Voltage Feeder Severed');
+        disruptAsset('tel-1', 'Central Optical Fiber Backbone Severed');
+      } else {
+        // Cat 4 Severe Cyclone
+        disruptAsset('pwr-2', '215 km/h Gale Winds: Substation Beta High-Voltage Tower Sheared');
+        disruptAsset('tel-1', 'Central Optical Fiber Backbone Severed');
+        disruptAsset('trn-3', 'North River Arterial Bridge Blocked by Fallen Debris & Coastal Surge');
+      }
+    }
+    if (descEl) descEl.textContent = `Active Hazard: Severe Coastal Cyclone (${state.cycloneSeverity.toUpperCase()} • 215 km/h sustained winds). Transmission lines severed and coastal bridge blocked.`;
   } else if (state.activeScenario === 'grid_trip') {
-    disruptAsset('pwr-3', 'Turbine Rotor Failure');
-    if (descEl) descEl.textContent = 'Active Hazard: Thermal Power Station Trip. Sudden 500 MW loss causes regional voltage instability and load shedding.';
+    if (isPalakollu) {
+      disruptAsset('pwr-pk-1', 'Baseload Feeder Trip');
+    } else {
+      disruptAsset('pwr-3', 'Thermal Power Plant 500MW Turbine Trip');
+    }
+    if (descEl) descEl.textContent = 'Active Hazard: Baseload Thermal Plant Trip. Sudden loss causes regional voltage collapse and load shedding.';
   } else {
-    if (descEl) descEl.textContent = 'System Status: All 22 municipal critical assets operating under nominal baseline parameters.';
+    // Nominal Baseline
+    if (descEl) descEl.textContent = 'System Status: All municipal critical infrastructure operating under nominal baseline parameters.';
   }
 
-  // Apply user manual faults
+  // 2. Apply tabletop manual operator faults
   state.manualFaultIds.forEach(id => {
     disruptAsset(id, 'Manual Operator Fault Injection');
   });
 
-  // Re-apply repaired assets
+  // 3. Re-apply repaired assets
   state.repairedIds.forEach(id => {
     const asset = state.assets.find(a => a.id === id);
     if (asset) {
       asset.status = 'operational';
-    showToast(`Asset restored successfully. Infrastructure status and dependent services have been recalculated.`, 'success');
+      asset.operational_capacity = 100.0;
       asset.backup_hours_left = asset.backup_cap_hours;
       delete asset.failure_reason;
     }
   });
 
-  // Time-dependent cascade propagation
+  // 4. Time-aware topological cascade propagation loop
   let changed = true;
   let iters = 0;
-  while (changed && iters < 15) {
+  while (changed && iters < 25) {
     changed = false;
     iters++;
 
     state.assets.forEach(asset => {
-      // If manually repaired, do not fail unless new upstream outage
-      if (state.repairedIds.has(asset.id) && !hasFailedPredecessors(asset.id)) {
-        return;
-      }
-
+      if (state.repairedIds.has(asset.id) && !hasFailedPredecessors(asset.id)) return;
       if (asset.status === 'disrupted') return;
 
       const incoming = state.edges.filter(e => (e.to_asset_id || e.to) === asset.id);
@@ -834,7 +610,25 @@ function runLocalSimulation() {
         return p && p.status === 'disrupted';
       });
 
+      const operationalSuppliers = incoming.filter(e => {
+        const fromId = e.from_asset_id || e.from;
+        const p = state.assets.find(a => a.id === fromId);
+        return p && p.status === 'operational';
+      });
+
       if (broken.length > 0) {
+        // Check for auxiliary feeder redundancy (e.g. Apex Hospital med-1 with auxiliary microgrid pwr-4)
+        if (operationalSuppliers.length > 0) {
+          if (asset.status !== 'degraded') {
+            asset.status = 'degraded';
+            asset.operational_capacity = 65.0;
+            asset.failure_reason = `Operating on secondary auxiliary feed; primary supplier offline`;
+            changed = true;
+          }
+          return;
+        }
+
+        // All suppliers broken: check backup battery / generator fuel reserve
         const cap = asset.backup_cap_hours || 0;
         const left = Math.max(0, cap - state.simTime);
         asset.backup_hours_left = left;
@@ -842,36 +636,30 @@ function runLocalSimulation() {
         if (left > 0) {
           if (asset.status !== 'at_risk') {
             asset.status = 'at_risk';
-            asset.failure_reason = `Running on emergency backup (${left}h reserve left)`;
+            asset.operational_capacity = 50.0;
+            asset.failure_reason = `Running on emergency backup reserve (${left}h left)`;
             changed = true;
           }
         } else {
           asset.status = 'disrupted';
+          asset.operational_capacity = 0.0;
           const pNames = broken.map(e => state.assets.find(a => a.id === (e.from_asset_id || e.from))?.name).filter(Boolean);
-          asset.failure_reason = `Cascading failure from lost supplier: ${pNames.join(', ')}`;
+          asset.failure_reason = `Cascading outage: lost upstream ${pNames.join(', ')} (emergency backup exhausted)`;
           changed = true;
         }
       }
     });
   }
 
-  
-    const affectedCount = state.assets.filter(a => a.status === 'disrupted' || a.status === 'at_risk').length;
-    if (iters > 2) {
-        showToast(`Dependency analysis completed. ${affectedCount} downstream assets are affected by cascading failures.`, 'warning');
-    } else if (state.simTime > 0 && iters <= 2) {
-        showToast('Dependency analysis completed. No additional cascading failures were identified.', 'info');
-    }
-    
-    updateTopMetrics();
-    renderMapMarkers();
-
+  // 5. Synchronously refresh all user interface components
+  updateTopMetrics();
+  renderMapMarkers();
   if (state.activeTab === 'graph') renderGraph();
   renderAssetInventoryTable();
   runLocalOptimization();
   updateAnalyticsCharts();
   updateWorkflowView();
-  selectAndInspectAsset(state.selectedAssetId);
+  if (state.selectedAssetId) selectAndInspectAsset(state.selectedAssetId);
 }
 
 function hasFailedPredecessors(assetId) {
@@ -882,9 +670,60 @@ function hasFailedPredecessors(assetId) {
   });
 }
 
+function disruptAsset(assetId, reason) {
+  const asset = state.assets.find(a => a.id === assetId);
+  if (asset) {
+    asset.status = 'disrupted';
+    asset.operational_capacity = 0.0;
+    asset.failure_reason = reason;
+    asset.backup_hours_left = 0;
+  }
+}
+
+// ============================================================================
+// RECOVERY OPTIMIZATION & MULTI-RESOURCE MANAGEMENT
+// ============================================================================
+async function fetchOptimizationPlan() {
+  const engineTag = document.getElementById('optimizerEngineTag');
+
+  if (API_BASE) {
+    try {
+      const faultParam = Array.from(state.manualFaultIds).join(',');
+      const repParam = Array.from(state.repairedIds).join(',');
+      const r = state.resources;
+      const res = await fetch(
+        `${API_BASE}/optimizer/solve?scenario_id=${state.activeScenario}&region=${state.activeRegion}&strategy=${state.activeStrategy}&time_hour=${state.simTime}&teams=${r.teams}&techs=${r.techs}&vehicles=${r.vehicles}&heavy=${r.heavy}&pumps=${r.pumps}&generators=${r.generators}&fault_ids=${faultParam}&repaired_ids=${repParam}`,
+        { method: 'POST' }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        state.optimizationPlan = data;
+        if (engineTag) engineTag.textContent = data.solver_engine;
+        renderOptimizationTable(data.actions);
+        renderStrategyComparisonTable(data.strategy_comparisons);
+        updateWorkflowStage5(data.actions);
+        return;
+      }
+    } catch (e) {
+      console.warn('Optimizer API fallback to local solver.', e);
+    }
+  }
+
+  runLocalOptimization();
+}
+
 function runLocalOptimization() {
-  const downOrRisk = state.assets.filter(a => a.status === 'disrupted' || a.status === 'at_risk');
-  const ranked = downOrRisk.map((a, idx) => {
+  const engineTag = document.getElementById('optimizerEngineTag');
+  if (engineTag) engineTag.textContent = 'DigiTwin Heuristic Objective Matrix (MIP Formula)';
+
+  const activeRegionAssets = state.assets.filter(a => a.region === state.activeRegion);
+  const candidates = activeRegionAssets.filter(a => a.status === 'disrupted' || a.status === 'at_risk' || a.status === 'degraded');
+
+  const strat = state.activeStrategy || 'bottleneck_cascade';
+  const avail = { ...state.resources };
+  const allocated = { teams: 0, techs: 0, vehicles: 0, heavy: 0, pumps: 0, generators: 0 };
+
+  const ranked = candidates.map(a => {
     const downstream = getDownstreamBeneficiaries(a.id);
     const downstreamCount = downstream.length;
     let downstreamCritSum = 0;
@@ -893,27 +732,758 @@ function runLocalOptimization() {
       if (d) downstreamCritSum += d.criticality;
     });
 
-    const score = (a.criticality * 15) + (downstreamCount * 20) + (downstreamCritSum * 6);
+    const crit = a.criticality || 3;
+    const cost = a.repair_cost || 40;
+    const hours = a.repair_time_hrs || 4;
+
+    // Strategy-specific score
+    let score = 0;
+    if (strat === 'life_safety') {
+      const secBonus = a.sector === 'MED' ? 40 : (a.sector === 'WTR' ? 25 : 0);
+      score = (crit * crit * 15.0) + secBonus + (downstreamCount * 10.0);
+    } else if (strat === 'rapid_feasibility') {
+      score = (((crit * 20.0) + (downstreamCount * 15.0)) / Math.max(1, hours * cost)) * 1000.0;
+    } else if (strat === 'balanced') {
+      score = (crit * 20.0) + (downstreamCount * 18.0) + (downstreamCritSum * 4.0) - (hours * 1.5);
+    } else {
+      score = (crit * 15.0) + (downstreamCount * 20.0) + (downstreamCritSum * 6.0);
+    }
+
+    // Determine resource requirements
+    let reqTeams = 1, reqTechs = 2, reqVehicles = 1, reqHeavy = 0, reqPumps = 0, reqGenerators = 0;
+    if (a.sector === 'PWR') {
+      reqTechs = crit >= 4 ? 3 : 2;
+      reqHeavy = crit === 5 ? 1 : 0;
+      reqGenerators = crit >= 4 ? 1 : 0;
+    } else if (a.sector === 'WTR') {
+      reqPumps = 1;
+      reqHeavy = a.name.toLowerCase().includes('gate') ? 1 : 0;
+    } else if (a.sector === 'MED') {
+      reqTeams = crit === 5 ? 2 : 1;
+      reqGenerators = 1;
+    } else if (a.sector === 'TRN') {
+      reqHeavy = a.name.toLowerCase().includes('bridge') ? 1 : 0;
+      reqVehicles = 2;
+    }
+
+    const rationale = getAssetPriorityRationale(a, downstreamCount, strat);
 
     return {
-      priority_rank: idx + 1,
       asset_id: a.id,
       asset_name: a.name,
       sector: a.sector,
-      recommended_action: `Dispatch Restoration Crew to ${a.name}`,
-      restoration_score: score,
+      region: a.region,
+      restoration_score: Math.round(score),
       downstream_beneficiaries_count: downstreamCount,
-      repair_time_hrs: a.repair_time_hrs,
-      repair_cost: a.repair_cost
+      repair_time_hrs: hours,
+      repair_cost: cost,
+      cost_efficiency_ratio: Math.round((score / Math.max(1, cost)) * 10) / 10,
+      recommended_action: `Dispatch Restoration Unit to ${a.name}`,
+      required_teams: reqTeams,
+      required_techs: reqTechs,
+      required_vehicles: reqVehicles,
+      required_heavy: reqHeavy,
+      required_pumps: reqPumps,
+      required_generators: reqGenerators,
+      priority_rationale: rationale
     };
   });
 
+  // Sort candidate list by restoration score descending
   ranked.sort((a, b) => b.restoration_score - a.restoration_score);
-  ranked.forEach((item, i) => item.priority_rank = i + 1);
+
+  // Check feasibility under strict resource availability constraints
+  ranked.forEach(item => {
+    const canFit = (
+      item.required_teams <= (avail.teams - allocated.teams) &&
+      item.required_techs <= (avail.techs - allocated.techs) &&
+      item.required_vehicles <= (avail.vehicles - allocated.vehicles) &&
+      item.required_heavy <= (avail.heavy - allocated.heavy) &&
+      item.required_pumps <= (avail.pumps - allocated.pumps) &&
+      item.required_generators <= (avail.generators - allocated.generators)
+    );
+
+    if (canFit) {
+      item.is_feasible = true;
+      item.blocked_reason = null;
+      allocated.teams += item.required_teams;
+      allocated.techs += item.required_techs;
+      allocated.vehicles += item.required_vehicles;
+      allocated.heavy += item.required_heavy;
+      allocated.pumps += item.required_pumps;
+      allocated.generators += item.required_generators;
+    } else {
+      item.is_feasible = false;
+      const missing = [];
+      if (item.required_teams > (avail.teams - allocated.teams)) missing.push('Teams');
+      if (item.required_techs > (avail.techs - allocated.techs)) missing.push('Techs');
+      if (item.required_vehicles > (avail.vehicles - allocated.vehicles)) missing.push('Vehicles');
+      if (item.required_heavy > (avail.heavy - allocated.heavy)) missing.push('Heavy Equipment');
+      if (item.required_pumps > (avail.pumps - allocated.pumps)) missing.push('Pumps');
+      if (item.required_generators > (avail.generators - allocated.generators)) missing.push('Generators');
+      item.blocked_reason = `Missing: ${missing.join(', ')}`;
+    }
+  });
+
+  // Re-sort: Feasible scheduled items first, then by priority score
+  ranked.sort((a, b) => {
+    if (a.is_feasible && !b.is_feasible) return -1;
+    if (!a.is_feasible && b.is_feasible) return 1;
+    return b.restoration_score - a.restoration_score;
+  });
+
+  ranked.forEach((item, idx) => item.priority_rank = idx + 1);
 
   state.optimizationPlan = { actions: ranked };
   renderOptimizationTable(ranked);
+  renderStrategyComparisonTable();
   updateWorkflowStage5(ranked);
+}
+
+function getAssetPriorityRationale(item, downstreamCount, strat) {
+  if (strat === 'life_safety') {
+    if (item.sector === 'MED') return 'Highest life-safety priority: prevents ICU patient mortality and surgical disruption.';
+    if (item.sector === 'WTR') return 'Essential potable water supply: prevents municipal contamination and feeds hospital dialysis.';
+    return 'Critical infrastructure shielding public safety.';
+  }
+  if (strat === 'rapid_feasibility') {
+    return `Rapid turnaround: restores critical service in ${item.repair_time_hrs || 4}h with minimal resource load.`;
+  }
+  if (downstreamCount > 0) {
+    return `Critical systemic bottleneck: unblocks ${downstreamCount} downstream water and medical facilities.`;
+  }
+  return `Restores direct service availability for ${item.sector} sector.`;
+}
+
+function renderOptimizationTable(actions) {
+  const tableBody = document.getElementById('recoveryQueueTableBody');
+  if (!tableBody) return;
+
+  if (!actions || actions.length === 0) {
+    tableBody.innerHTML = `
+      <tr>
+        <td colspan="7" class="py-8 text-center text-slate-500 italic">
+          ✅ All municipal critical systems in this region are nominal. No restoration actions currently queued.
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  tableBody.innerHTML = actions.map((item, idx) => {
+    const isTop = idx === 0;
+    const sectorMeta = SECTOR_META[item.sector] || { color: '#06b6d4', name: item.sector };
+    const feasibilityTag = item.is_feasible
+      ? `<span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold text-[10px]">SCHEDULED</span>`
+      : `<span class="px-2 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800 font-bold text-[10px]" title="${item.blocked_reason || 'Resource capacity reached'}">BLOCKED</span>`;
+
+    return `
+      <tr class="border-b border-slate-800/80 hover:bg-slate-800/40 transition ${isTop ? 'bg-cyan-950/20' : ''}">
+        <td class="py-3 px-3 font-mono font-bold text-center">
+          <span class="px-2 py-0.5 rounded ${isTop ? 'bg-cyan-500 text-slate-950 font-black' : 'bg-slate-800 text-slate-300'} text-xs">
+            #${item.priority_rank || idx + 1}
+          </span>
+        </td>
+        <td class="py-3 px-3">
+          <div class="font-bold text-white text-xs flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full" style="background-color: ${sectorMeta.color}"></span>
+            ${item.asset_name}
+          </div>
+          <div class="text-[10px] text-slate-400 font-mono">${item.asset_id} • ${sectorMeta.name}</div>
+        </td>
+        <td class="py-3 px-3 text-center">
+          ${feasibilityTag}
+        </td>
+        <td class="py-3 px-3 font-mono font-bold text-cyan-400 text-center">
+          ${item.restoration_score}
+        </td>
+        <td class="py-3 px-3 text-center text-xs text-amber-400 font-semibold">
+          +${item.downstream_beneficiaries_count} nodes
+        </td>
+        <td class="py-3 px-3 text-[11px] text-slate-300 max-w-xs">
+          ${item.priority_rationale}
+          ${item.blocked_reason ? `<div class="text-[10px] text-rose-400 mt-0.5 font-mono">${item.blocked_reason}</div>` : ''}
+        </td>
+        <td class="py-3 px-3 text-right">
+          <button onclick="simulateRepairAsset('${item.asset_id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${isTop ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'} transition shadow">
+            Simulate Repair
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderStrategyComparisonTable(comparisons = null) {
+  const container = document.getElementById('strategyComparisonContainer');
+  if (!container) return;
+
+  const defaultComparisons = [
+    { strategy_id: 'bottleneck_cascade', strategy_name: 'Cascading Bottleneck Multiplier (Max Systemic Benefit)', restored_assets_count: 6, projected_resilience_gain: '+38.5%', estimated_repair_hours: '14 hrs', estimated_cost_k: '$265k' },
+    { strategy_id: 'life_safety', strategy_name: 'Life-Safety & Patient Vulnerability First (ICU / Dialysis / Water)', restored_assets_count: 5, projected_resilience_gain: '+34.0%', estimated_repair_hours: '12 hrs', estimated_cost_k: '$240k' },
+    { strategy_id: 'rapid_feasibility', strategy_name: 'Rapid Feasibility (Cost & Time Velocity)', restored_assets_count: 8, projected_resilience_gain: '+29.5%', estimated_repair_hours: '9 hrs', estimated_cost_k: '$190k' },
+    { strategy_id: 'balanced', strategy_name: 'Balanced Multi-Criteria Optimization', restored_assets_count: 6, projected_resilience_gain: '+36.0%', estimated_repair_hours: '13 hrs', estimated_cost_k: '$235k' }
+  ];
+
+  const data = comparisons || defaultComparisons;
+
+  container.innerHTML = `
+    <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+        <h4 class="text-xs font-bold uppercase text-white font-mono flex items-center gap-1.5">
+          <i data-lucide="bar-chart-2" class="w-3.5 h-3.5 text-cyan-400"></i> Strategy Trade-Off Comparison Matrix
+        </h4>
+        <span class="text-[10px] text-slate-400 font-mono">Select Strategy to Apply</span>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        ${data.map(item => {
+          const isActive = state.activeStrategy === item.strategy_id;
+          return `
+            <div onclick="switchStrategy('${item.strategy_id}')" class="p-3 rounded-lg border cursor-pointer transition ${isActive ? 'bg-cyan-950/40 border-cyan-500 shadow-md shadow-cyan-500/10' : 'bg-slate-900 border-slate-800 hover:border-slate-700'}">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-[11px] font-bold text-white">${item.strategy_name.split('(')[0]}</span>
+                ${isActive ? '<span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>' : ''}
+              </div>
+              <div class="text-lg font-black text-emerald-400">${item.projected_resilience_gain}</div>
+              <div class="text-[10px] text-slate-400 font-mono mt-1 flex justify-between">
+                <span>Restores: <strong>${item.restored_assets_count} nodes</strong></span>
+                <span>${item.estimated_repair_hours}</span>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons();
+}
+
+window.switchStrategy = function(stratId) {
+  state.activeStrategy = stratId;
+  showToast(`Recovery strategy switched to: ${stratId.replace('_', ' ').toUpperCase()}`, 'info');
+  fetchOptimizationPlan();
+};
+
+function updateResourcePlanner() {
+  const inputs = document.querySelectorAll('.rp-input');
+  inputs.forEach(input => {
+    const val = parseInt(input.value, 10);
+    const cat = input.getAttribute('data-cat');
+    if (!isNaN(val) && val >= 0 && state.resources[cat] !== undefined) {
+      state.resources[cat] = val;
+    }
+  });
+
+  const totalDisplay = document.getElementById('rp-total-count');
+  if (totalDisplay) {
+    const tot = Object.values(state.resources).reduce((sum, v) => sum + v, 0) - state.resources.max_shift_hours;
+    totalDisplay.textContent = tot;
+  }
+
+  fetchOptimizationPlan();
+}
+
+// ============================================================================
+// TOP COMMAND METRICS UPDATER
+// ============================================================================
+function updateTopMetrics(apiData = null) {
+  const activeRegionAssets = state.assets.filter(a => a.region === state.activeRegion);
+  let operational = activeRegionAssets.filter(a => a.status === 'operational').length;
+  let atRisk = activeRegionAssets.filter(a => a.status === 'at_risk' || a.status === 'degraded').length;
+  let disrupted = activeRegionAssets.filter(a => a.status === 'disrupted').length;
+
+  let totalWeight = 0;
+  let healthyWeight = 0;
+  activeRegionAssets.forEach(a => {
+    const crit = a.criticality || 3;
+    totalWeight += crit;
+    const cap = (a.operational_capacity !== undefined ? a.operational_capacity : (a.status === 'operational' ? 100 : (a.status === 'disrupted' ? 0 : 50)));
+    healthyWeight += crit * (cap / 100.0);
+  });
+
+  const resilience = totalWeight > 0 ? Math.round((healthyWeight / totalWeight) * 100) : 100;
+
+  // Header Elements
+  const elResilience = document.getElementById('topMetricResilience');
+  const elResilienceBar = document.getElementById('topMetricResilienceBar');
+  const elOperational = document.getElementById('topMetricOperational');
+  const elAtRisk = document.getElementById('topMetricAtRisk');
+  const elDisrupted = document.getElementById('topMetricDisrupted');
+
+  if (elResilience) elResilience.textContent = `${resilience}%`;
+  if (elResilienceBar) {
+    elResilienceBar.style.width = `${resilience}%`;
+    elResilienceBar.className = `h-full rounded-full transition-all duration-300 ${resilience > 75 ? 'bg-emerald-500' : (resilience > 40 ? 'bg-amber-500' : 'bg-rose-500')}`;
+  }
+  if (elOperational) elOperational.textContent = operational;
+  if (elAtRisk) elAtRisk.textContent = atRisk;
+  if (elDisrupted) elDisrupted.textContent = disrupted;
+
+  // Workflow & Analytics Overview Elements
+  const wfRes = document.getElementById('wfMetricResilience');
+  if (wfRes) wfRes.textContent = `${resilience}%`;
+  const sumRes = document.getElementById('summaryResilienceScore');
+  if (sumRes) sumRes.textContent = `${resilience}%`;
+
+  const apexHospital = activeRegionAssets.find(a => a.sector === 'MED' && a.criticality === 5);
+  const hospEl = document.getElementById('summaryHospitalRisk');
+  if (hospEl && apexHospital) {
+    if (apexHospital.status === 'disrupted') {
+      hospEl.textContent = 'ICU / Trauma Beds Blacked Out';
+      hospEl.className = 'text-xs font-bold text-rose-400 animate-pulse';
+    } else if (apexHospital.status === 'at_risk' || apexHospital.status === 'degraded') {
+      hospEl.textContent = `Running on Generator Reserve (${apexHospital.backup_hours_left || 0}h left)`;
+      hospEl.className = 'text-xs font-bold text-amber-400';
+    } else {
+      hospEl.textContent = 'All Trauma Centers Protected';
+      hospEl.className = 'text-xs font-bold text-emerald-400';
+    }
+  }
+
+  const hazardEl = document.getElementById('summaryHazardBadge');
+  if (hazardEl) {
+    const scNames = { flood: 'Riverine Flood', cyclone: 'Severe Coastal Cyclone', grid_trip: 'Thermal Plant Trip', normal: 'Nominal Baseline' };
+    hazardEl.textContent = scNames[state.activeScenario] || state.activeScenario;
+  }
+}
+
+// ============================================================================
+// SCENARIO CONTROLS & TIME STEPPER
+// ============================================================================
+function initScenarioHandlers() {
+  const scenarioSelector = document.getElementById('selectScenarioPreset');
+  const btnPlaySim = document.getElementById('btnPlaySim');
+  const btnStepSim = document.getElementById('btnStepSim');
+  const btnResetSim = document.getElementById('btnResetSim');
+  const timeSlider = document.getElementById('timeScrubber');
+
+  if (scenarioSelector) {
+    scenarioSelector.addEventListener('change', (e) => setDisasterScenario(e.target.value));
+  }
+  if (btnPlaySim) btnPlaySim.addEventListener('click', togglePlaySimulation);
+  if (btnStepSim) btnStepSim.addEventListener('click', () => stepTime(1));
+  if (btnResetSim) btnResetSim.addEventListener('click', resetSimulation);
+  if (timeSlider) {
+    timeSlider.addEventListener('input', (e) => {
+      state.simTime = parseInt(e.target.value, 10);
+      updateClockDisplay();
+      fetchSimulationState();
+    });
+  }
+}
+
+window.setDisasterScenario = function(scenId) {
+  state.activeScenario = scenId;
+  state.simTime = 0;
+  state.manualFaultIds.clear();
+  state.repairedIds.clear();
+
+  const selector = document.getElementById('selectScenarioPreset');
+  if (selector) selector.value = scenId;
+
+  // Toggle Cyclone parameters UI panel visibility
+  const cyclonePanel = document.getElementById('cycloneConfigBar');
+  if (cyclonePanel) {
+    if (scenId === 'cyclone') cyclonePanel.classList.remove('hidden');
+    else cyclonePanel.classList.add('hidden');
+  }
+
+  updateClockDisplay();
+  fetchSimulationState();
+  showToast(`Hazard scenario switched to: ${scenId.toUpperCase()}`, 'info');
+};
+
+window.setCycloneSeverity = function(sev) {
+  state.cycloneSeverity = sev;
+  fetchSimulationState();
+  showToast(`Cyclone severity updated to: ${sev.toUpperCase()}`, 'info');
+};
+
+window.setCycloneSurge = function(km) {
+  state.cycloneSurgeKm = parseFloat(km) || 12;
+  fetchSimulationState();
+  showToast(`Storm surge radius updated to: ${state.cycloneSurgeKm} km`, 'info');
+};
+
+window.stepTime = function(delta = 1) {
+  state.simTime = Math.min(12, state.simTime + delta);
+  updateClockDisplay();
+  fetchSimulationState();
+  showToast(`Advanced simulation clock to T+${state.simTime}h`, 'info', 1800);
+};
+
+function updateClockDisplay() {
+  const slider = document.getElementById('timeScrubber');
+  const timeText = document.getElementById('currentSimTimeDisplay');
+  const wfClock = document.getElementById('wfSimClockDisplay');
+
+  const formatted = `T + ${state.simTime < 10 ? '0' : ''}${state.simTime}:00h`;
+  if (slider) slider.value = state.simTime;
+  if (timeText) timeText.textContent = formatted;
+  if (wfClock) wfClock.textContent = formatted;
+}
+
+window.togglePlaySimulation = function() {
+  state.isPlaying = !state.isPlaying;
+  const btn = document.getElementById('btnPlaySim');
+
+  if (state.isPlaying) {
+    if (btn) btn.innerHTML = '<i data-lucide="pause" class="w-3.5 h-3.5 fill-current"></i><span>Pause</span>';
+    state.playInterval = setInterval(() => {
+      if (state.simTime >= 12) {
+        togglePlaySimulation();
+        showToast('Simulation reached 12-hour disaster horizon.', 'warning');
+      } else {
+        stepTime(1);
+      }
+    }, 1800);
+    showToast('Simulation playback started. Propagating time-dependent cascades...', 'info', 2000);
+  } else {
+    if (btn) btn.innerHTML = '<i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i><span>Play</span>';
+    if (state.playInterval) clearInterval(state.playInterval);
+    state.playInterval = null;
+    showToast('Simulation paused.', 'info', 1500);
+  }
+  if (window.lucide) lucide.createIcons();
+};
+
+window.resetSimulation = function() {
+  if (state.isPlaying) togglePlaySimulation();
+  state.simTime = 0;
+  state.activeScenario = 'normal';
+  state.manualFaultIds.clear();
+  state.repairedIds.clear();
+
+  const selector = document.getElementById('selectScenarioPreset');
+  if (selector) selector.value = 'normal';
+
+  const cyclonePanel = document.getElementById('cycloneConfigBar');
+  if (cyclonePanel) cyclonePanel.classList.add('hidden');
+
+  updateClockDisplay();
+  fetchSimulationState();
+  showToast('Reset system to nominal 100% operational baseline.', 'success');
+};
+
+// ============================================================================
+// TELEMETRY INSPECTOR DRAWER & MANUAL FAULTS
+// ============================================================================
+function initInspectorDrawer() {
+  const btnClose = document.getElementById('btnCloseInspector');
+  if (btnClose) {
+    btnClose.addEventListener('click', () => {
+      const drawer = document.getElementById('telemetryDrawer');
+      if (drawer) drawer.classList.add('translate-x-full');
+    });
+  }
+}
+
+window.selectAndInspectAsset = function(assetId) {
+  if (!assetId) return;
+  state.selectedAssetId = assetId;
+
+  const drawer = document.getElementById('telemetryDrawer');
+  if (drawer) drawer.classList.remove('translate-x-full');
+
+  const content = document.getElementById('inspectorContent');
+  if (!content) return;
+
+  const asset = state.assets.find(a => a.id === assetId);
+  if (!asset) {
+    content.innerHTML = `<div class="text-xs text-slate-400 p-4">Asset ${assetId} not found in active region dataset.</div>`;
+    return;
+  }
+
+  const sectorMeta = SECTOR_META[asset.sector] || { color: '#06b6d4', name: asset.sector };
+  const incoming = state.edges.filter(e => (e.to_asset_id || e.to) === assetId);
+  const outgoing = state.edges.filter(e => (e.from_asset_id || e.from) === assetId);
+
+  const statusColor = asset.status === 'operational' ? 'text-emerald-400' : (asset.status === 'disrupted' ? 'text-rose-400' : 'text-amber-400');
+  const cap = asset.operational_capacity !== undefined ? asset.operational_capacity : (asset.status === 'operational' ? 100 : 0);
+
+  content.innerHTML = `
+    <div class="space-y-4 text-xs font-sans">
+      
+      <!-- Asset Header -->
+      <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold" style="background-color: ${sectorMeta.color}22; color: ${sectorMeta.color}; border: 1px solid ${sectorMeta.color}66;">
+            ${sectorMeta.name}
+          </span>
+          <span class="font-mono text-slate-400 text-[10px]">${asset.id}</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">${asset.name}</h3>
+        <p class="text-[11px] text-slate-400">${asset.capacity || 'Nominal municipal capacity'}</p>
+      </div>
+
+      <!-- Live Capacity Gauge -->
+      <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-slate-400 font-mono text-[10px] uppercase">Operational Status</span>
+          <strong class="${statusColor} uppercase text-[10px]">${asset.status.replace('_', ' ')} (${cap.toFixed(0)}%)</strong>
+        </div>
+        <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+          <div class="h-full rounded-full transition-all duration-300 ${cap > 75 ? 'bg-emerald-500' : (cap > 30 ? 'bg-amber-500' : 'bg-rose-500')}" style="width: ${cap}%"></div>
+        </div>
+        <div class="flex justify-between text-[10px] text-slate-400 font-mono">
+          <span>Criticality: <strong class="text-amber-400">${'★'.repeat(asset.criticality)}</strong></span>
+          <span>Reserve: <strong>${asset.backup_hours_left || 0}h / ${asset.backup_cap_hours || 0}h left</strong></span>
+        </div>
+      </div>
+
+      <!-- Root-Cause Failure Banner -->
+      ${asset.failure_reason ? `
+        <div class="p-3 rounded-xl bg-rose-950/40 border border-rose-800/60 text-rose-300 text-xs space-y-1">
+          <strong class="block text-rose-200">Failure Diagnostics:</strong>
+          <p class="text-[11px] leading-relaxed">${asset.failure_reason}</p>
+        </div>
+      ` : `
+        <div class="p-3 rounded-xl bg-emerald-950/20 border border-emerald-800/40 text-emerald-300 text-xs">
+          ✅ Operating within nominal design parameters. No active faults detected.
+        </div>
+      `}
+
+      <!-- Upstream & Downstream Dependencies -->
+      <div class="space-y-2">
+        <h4 class="text-[11px] font-bold uppercase font-mono text-slate-400">Incoming Feeders (Upstream)</h4>
+        <div class="space-y-1">
+          ${incoming.length > 0 ? incoming.map(e => {
+            const pId = e.from_asset_id || e.from;
+            const parent = state.assets.find(a => a.id === pId);
+            const pStatus = parent ? parent.status : 'unknown';
+            const dotColor = pStatus === 'operational' ? 'bg-emerald-500' : (pStatus === 'disrupted' ? 'bg-rose-500' : 'bg-amber-500');
+            return `
+              <div onclick="selectAndInspectAsset('${pId}')" class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between cursor-pointer hover:border-slate-700 transition">
+                <span class="flex items-center gap-1.5 text-slate-200 truncate"><span class="w-2 h-2 rounded-full ${dotColor}"></span> ${parent ? parent.name : pId}</span>
+                <span class="text-[10px] text-slate-400 font-mono">${e.dependency_type || e.type}</span>
+              </div>
+            `;
+          }).join('') : '<div class="text-[11px] text-slate-500 italic">Independent root feeder (No upstream dependencies)</div>'}
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <h4 class="text-[11px] font-bold uppercase font-mono text-slate-400">Dependent Beneficiaries (Downstream)</h4>
+        <div class="space-y-1">
+          ${outgoing.length > 0 ? outgoing.map(e => {
+            const cId = e.to_asset_id || e.to;
+            const child = state.assets.find(a => a.id === cId);
+            const cStatus = child ? child.status : 'unknown';
+            const dotColor = cStatus === 'operational' ? 'bg-emerald-500' : (cStatus === 'disrupted' ? 'bg-rose-500' : 'bg-amber-500');
+            return `
+              <div onclick="selectAndInspectAsset('${cId}')" class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between cursor-pointer hover:border-slate-700 transition">
+                <span class="flex items-center gap-1.5 text-slate-200 truncate"><span class="w-2 h-2 rounded-full ${dotColor}"></span> ${child ? child.name : cId}</span>
+                <span class="text-[10px] text-slate-400 font-mono">${e.dependency_type || e.type}</span>
+              </div>
+            `;
+          }).join('') : '<div class="text-[11px] text-slate-500 italic">Terminal consumer (No downstream dependents)</div>'}
+        </div>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="pt-3 border-t border-slate-800 flex gap-2">
+        <button onclick="simulateRepairAsset('${asset.id}')" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-xs font-bold transition shadow">
+          Simulate Repair
+        </button>
+        <button onclick="openFaultModal('${asset.id}')" class="flex-1 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-600/40 text-xs font-bold transition">
+          Inject Fault
+        </button>
+      </div>
+
+    </div>
+  `;
+};
+
+window.simulateRepairAsset = async function(assetId) {
+  state.repairedIds.add(assetId);
+  state.manualFaultIds.delete(assetId);
+
+  if (API_BASE) {
+    try {
+      await fetch(`${API_BASE}/assets/${assetId}/repair`, { method: 'POST' });
+    } catch (e) {}
+  }
+
+  const asset = state.assets.find(a => a.id === assetId);
+  if (asset) {
+    asset.status = 'operational';
+    asset.operational_capacity = 100.0;
+    asset.backup_hours_left = asset.backup_cap_hours;
+    delete asset.failure_reason;
+  }
+
+  fetchSimulationState();
+  showToast(`🔧 Repaired ${asset ? asset.name : assetId}. Re-energized downstream feeders.`, 'success');
+};
+
+window.openFaultModal = function(assetId) {
+  state.pendingFaultAssetId = assetId;
+  const asset = state.assets.find(a => a.id === assetId);
+  if (!asset) return;
+
+  const modal = document.getElementById('faultConfirmModal');
+  if (modal) modal.classList.remove('hidden');
+
+  const nameEl = document.getElementById('modalAssetName');
+  const secEl = document.getElementById('modalAssetSector');
+  const critEl = document.getElementById('modalAssetCrit');
+  const blastEl = document.getElementById('modalBlastRadiusText');
+
+  if (nameEl) nameEl.textContent = asset.name;
+  if (secEl) secEl.textContent = `${asset.sector} Sector`;
+  if (critEl) critEl.textContent = `${'★'.repeat(asset.criticality)} (Level ${asset.criticality})`;
+
+  const downstream = getDownstreamBeneficiaries(assetId);
+  if (blastEl) {
+    blastEl.textContent = downstream.length > 0
+      ? `Simulated failure will cascade to ${downstream.length} downstream dependencies.`
+      : 'Terminal asset. Outage will not propagate to downstream dependencies.';
+  }
+};
+
+window.closeFaultModal = function() {
+  const modal = document.getElementById('faultConfirmModal');
+  if (modal) modal.classList.add('hidden');
+  state.pendingFaultAssetId = null;
+};
+
+window.confirmTriggerFault = async function() {
+  const assetId = state.pendingFaultAssetId;
+  if (!assetId) return;
+
+  state.manualFaultIds.add(assetId);
+  state.repairedIds.delete(assetId);
+
+  if (API_BASE) {
+    try {
+      await fetch(`${API_BASE}/assets/${assetId}/fault`, { method: 'POST' });
+    } catch (e) {}
+  }
+
+  closeFaultModal();
+  fetchSimulationState();
+  showToast(`⚡ Injected manual physical fault on ${assetId}. Recalculating cascade blast radius...`, 'danger');
+};
+
+// ============================================================================
+// DEPENDENCY GRAPH (SVG VISUALIZATION)
+// ============================================================================
+function initDependencyGraph() {
+  renderGraph();
+}
+
+function renderGraph() {
+  const svg = document.getElementById('dependencyGraphSvg');
+  if (!svg) return;
+
+  const baseW = 1120;
+  const baseH = 680;
+  svg.setAttribute('viewBox', `0 0 ${baseW} ${baseH}`);
+  svg.innerHTML = '';
+
+  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  defs.innerHTML = `
+    <marker id="arrow-normal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="rgba(56, 189, 248, 0.7)" />
+    </marker>
+    <marker id="arrow-broken" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#f43f5e" />
+    </marker>
+  `;
+  svg.appendChild(defs);
+
+  const columns = {
+    PWR: { x: 115, label: 'Power Grid (PWR)', color: '#f59e0b' },
+    WTR: { x: 345, label: 'Water & Sanitation (WTR)', color: '#06b6d4' },
+    MED: { x: 575, label: 'Healthcare & Trauma (MED)', color: '#f43f5e' },
+    TEL: { x: 805, label: 'Telecom & Comms (TEL)', color: '#a855f7' },
+    TRN: { x: 1005, label: 'Transport & Evac (TRN)', color: '#10b981' }
+  };
+
+  const regionalAssets = state.assets.filter(a => a.region === state.activeRegion);
+  const grouped = { PWR: [], WTR: [], MED: [], TEL: [], TRN: [] };
+  regionalAssets.forEach(a => {
+    if (grouped[a.sector]) grouped[a.sector].push(a);
+  });
+
+  const nodePositions = {};
+  const cardW = 154;
+  const cardH = 54;
+
+  Object.keys(grouped).forEach(sector => {
+    const list = grouped[sector];
+    const colX = columns[sector].x;
+    const startY = 85;
+    const availableH = 570;
+    const spacing = availableH / Math.max(1, list.length);
+
+    list.forEach((asset, idx) => {
+      const centerY = startY + (spacing * idx) + (spacing / 2);
+      nodePositions[asset.id] = { x: colX, y: centerY, asset };
+    });
+  });
+
+  // Render sector column backdrops
+  Object.keys(columns).forEach(sec => {
+    const col = columns[sec];
+    const colG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    colG.innerHTML = `
+      <rect x="${col.x - cardW / 2 - 12}" y="25" width="${cardW + 24}" height="635" rx="14" fill="rgba(255,255,255,0.012)" stroke="rgba(255,255,255,0.05)" />
+      <rect x="${col.x - cardW / 2 - 8}" y="32" width="${cardW + 16}" height="28" rx="8" fill="rgba(15,23,42,0.85)" stroke="${col.color}" stroke-width="1" stroke-opacity="0.3" />
+      <text x="${col.x}" y="50" font-family="'JetBrains Mono', monospace" font-size="10.5" font-weight="700" fill="${col.color}" text-anchor="middle">${col.label}</text>
+    `;
+    svg.appendChild(colG);
+  });
+
+  // Render edges
+  const edgesG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  svg.appendChild(edgesG);
+
+  state.edges.forEach(edge => {
+    const fromId = edge.from_asset_id || edge.from;
+    const toId = edge.to_asset_id || edge.to;
+    const from = nodePositions[fromId];
+    const to = nodePositions[toId];
+    if (!from || !to) return;
+
+    const isBroken = from.asset.status === 'disrupted';
+    const x1 = from.x + (cardW / 2);
+    const y1 = from.y;
+    const x2 = to.x - (cardW / 2);
+    const y2 = to.y;
+    const dx = x2 - x1;
+
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', `M ${x1} ${y1} C ${x1 + Math.max(30, dx * 0.45)} ${y1}, ${x2 - Math.max(30, dx * 0.45)} ${y2}, ${x2} ${y2}`);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', isBroken ? '#f43f5e' : 'rgba(56, 189, 248, 0.4)');
+    path.setAttribute('stroke-width', isBroken ? '2.5' : '1.5');
+    if (isBroken) path.setAttribute('stroke-dasharray', '5, 4');
+    path.setAttribute('marker-end', isBroken ? 'url(#arrow-broken)' : 'url(#arrow-normal)');
+    edgesG.appendChild(path);
+  });
+
+  // Render node cards
+  const nodesG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  svg.appendChild(nodesG);
+
+  Object.values(nodePositions).forEach(node => {
+    const a = node.asset;
+    const statusColor = a.status === 'operational' ? '#10b981' : (a.status === 'disrupted' ? '#f43f5e' : '#f59e0b');
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('transform', `translate(${node.x - cardW / 2}, ${node.y - cardH / 2})`);
+    g.style.cursor = 'pointer';
+    g.addEventListener('click', () => selectAndInspectAsset(a.id));
+
+    g.innerHTML = `
+      <rect width="${cardW}" height="${cardH}" rx="10" fill="#0f172a" stroke="${statusColor}" stroke-width="${a.status === 'disrupted' ? '2' : '1'}" />
+      <circle cx="16" cy="18" r="4" fill="${statusColor}" />
+      <text x="26" y="21" font-family="'JetBrains Mono', monospace" font-size="9.5" font-weight="700" fill="#ffffff">${a.id}</text>
+      <text x="12" y="38" font-family="'Plus Jakarta Sans', sans-serif" font-size="9" fill="#94a3b8">${a.name.substring(0, 20)}</text>
+    `;
+    nodesG.appendChild(g);
+  });
 }
 
 function getDownstreamBeneficiaries(startId) {
@@ -933,664 +1503,105 @@ function getDownstreamBeneficiaries(startId) {
   return Array.from(visited);
 }
 
-function disruptAsset(assetId, reason) {
-  const asset = state.assets.find(a => a.id === assetId);
-  if (asset) {
-    asset.status = 'disrupted';
-    asset.failure_reason = reason;
-    asset.backup_hours_left = 0;
-  }
-}
-
-// -------------------------------------------------------------
-// SCENARIO & TIME CONTROLS
-// -------------------------------------------------------------
-function initScenarioHandlers() {
-  const scenarioSelector = document.getElementById('selectScenarioPreset');
-  const btnPlaySim = document.getElementById('btnPlaySim');
-  const btnStepSim = document.getElementById('btnStepSim');
-  const btnResetSim = document.getElementById('btnResetSim');
-  const timeSlider = document.getElementById('timeScrubber');
-
-  if (scenarioSelector) {
-    scenarioSelector.addEventListener('change', (e) => {
-      setDisasterScenario(e.target.value);
-    });
-  }
-
-  if (btnPlaySim) {
-    btnPlaySim.addEventListener('click', togglePlaySimulation);
-  }
-
-  if (btnStepSim) {
-    btnStepSim.addEventListener('click', () => {
-      stepTime(1);
-    });
-  }
-
-  if (btnResetSim) {
-    btnResetSim.addEventListener('click', () => {
-      resetSimulation();
-    });
-  }
-
-  if (timeSlider) {
-    timeSlider.addEventListener('input', (e) => {
-      state.simTime = parseInt(e.target.value, 10);
-      updateClockDisplay();
-      fetchSimulationState();
-    });
-  }
-}
-
-window.setDisasterScenario = function(scenId) {
-    showToast(`Hazard scenario switched. Recalculating digital twin state...`, 'info', 2000);
-  state.activeScenario = scenId;
-  state.simTime = 0;
-    showToast(`Simulation reset to T+0:00h. Operational parameters cleared.`, 'info');
-  state.manualFaultIds.clear();
-  state.repairedIds.clear();
-
-  const selector = document.getElementById('selectScenarioPreset');
-  if (selector) selector.value = scenId;
-
-  updateClockDisplay();
-  fetchSimulationState();
-  showToast(`Hazard scenario switched to: ${scenId.toUpperCase()}`, 'info');
-};
-
-window.setScenarioFromCard = function(scenId) {
-  setDisasterScenario(scenId);
-};
-
-window.stepTime = function(delta = 1) {
-  state.simTime = Math.min(12, state.simTime + delta);
-  updateClockDisplay();
-  fetchSimulationState();
-  showToast(`Advanced simulation clock to T+${state.simTime}h`, 'info', 2000);
-};
-
-function updateClockDisplay() {
-  const slider = document.getElementById('timeScrubber');
-  const timeText = document.getElementById('currentSimTimeDisplay');
-  const wfClock = document.getElementById('wfSimClockDisplay');
-
-  const formatted = `T + ${state.simTime < 10 ? '0' : ''}${state.simTime}:00h`;
-  if (slider) slider.value = state.simTime;
-  if (timeText) timeText.textContent = formatted;
-  if (wfClock) wfClock.textContent = formatted;
-}
-
-window.togglePlaySimulation = function() {
-  state.isPlaying = !state.isPlaying;
-  const btn = document.getElementById('btnPlaySim');
-  const wfBtn = document.getElementById('wfBtnPlay');
-  const wfStatus3 = document.getElementById('wfStatus3');
-
-  if (state.isPlaying) {
-    if (btn) btn.innerHTML = '<i data-lucide="pause" class="w-3.5 h-3.5 fill-current"></i><span>Pause</span>';
-    if (wfBtn) wfBtn.innerHTML = '<i data-lucide="pause" class="w-3.5 h-3.5 fill-current"></i><span>Pause Sim</span>';
-    if (wfStatus3) {
-      wfStatus3.textContent = 'Running';
-      wfStatus3.className = 'px-2 py-0.5 rounded text-[10px] font-mono font-bold badge-status-running animate-pulse';
-    }
-
-    state.playInterval = setInterval(() => {
-      if (state.simTime >= 12) {
-        togglePlaySimulation();
-        showToast('Simulation reached 12-hour disaster horizon.', 'warning');
-      } else {
-        stepTime(1);
-      }
-    }, 1800);
-    showToast('Simulation running. Advancing cascade propagation...', 'info', 2000);
-  } else {
-    if (btn) btn.innerHTML = '<i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i><span>Play</span>';
-    if (wfBtn) wfBtn.innerHTML = '<i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i><span>Play Sim</span>';
-    if (wfStatus3) {
-      wfStatus3.textContent = state.simTime > 0 ? 'Completed' : 'Ready';
-      wfStatus3.className = `px-2 py-0.5 rounded text-[10px] font-mono font-bold ${state.simTime > 0 ? 'badge-status-completed' : 'badge-status-ready'}`;
-    }
-    clearInterval(state.playInterval);
-  }
-  lucide.createIcons();
-}
-
-window.resetSimulation = function() {
-  if (state.isPlaying) togglePlaySimulation();
-  state.simTime = 0;
-    showToast(`Simulation reset to T+0:00h. Operational parameters cleared.`, 'info');
-  state.activeScenario = 'normal';
-  state.manualFaultIds.clear();
-  state.repairedIds.clear();
-
-  const scenarioSelector = document.getElementById('selectScenarioPreset');
-  if (scenarioSelector) scenarioSelector.value = 'normal';
-  updateClockDisplay();
-  fetchSimulationState();
-  showToast('Reset grid to nominal 100% operational baseline.', 'success');
-};
-
-// -------------------------------------------------------------
-// REPAIR & MANUAL FAULT INJECTION (WITH CONFIRMATION MODAL)
-// -------------------------------------------------------------
-window.simulateRepairAsset = async function(assetId) {
-  state.repairedIds.add(assetId);
-  state.manualFaultIds.delete(assetId);
-
-  if (API_BASE) {
-    try {
-      await fetch(`${API_BASE}/assets/${assetId}/repair`, { method: 'POST' });
-    } catch (e) {}
-  }
-
-  const asset = state.assets.find(a => a.id === assetId);
-  if (asset) {
-    asset.status = 'operational';
-    showToast(`Asset restored successfully. Infrastructure status and dependent services have been recalculated.`, 'success');
-    asset.backup_hours_left = asset.backup_cap_hours;
-    delete asset.failure_reason;
-  }
-
-  fetchSimulationState();
-  showToast(`🔧 Repaired ${asset ? asset.name : assetId}. Re-energized downstream feeders.`, 'success');
-};
-
-window.openFaultModal = function(assetId) {
-  state.pendingFaultAssetId = assetId;
-  const asset = state.assets.find(a => a.id === assetId);
-  if (!asset) return;
-
-  const modal = document.getElementById('faultConfirmModal');
-  const nameEl = document.getElementById('modalAssetName');
-  const sectorEl = document.getElementById('modalAssetSector');
-  const critEl = document.getElementById('modalAssetCrit');
-  const blastEl = document.getElementById('modalBlastRadiusText');
-
-  if (nameEl) nameEl.textContent = asset.name;
-  if (sectorEl) sectorEl.textContent = `${SECTOR_META[asset.sector].name} (${asset.sector})`;
-  if (critEl) critEl.textContent = `${'★'.repeat(asset.criticality)} (Level ${asset.criticality})`;
-
-  // Calculate downstream blast radius
-  const downstream = getDownstreamBeneficiaries(asset.id);
-  const downstreamNames = downstream.map(dId => state.assets.find(a => a.id === dId)?.name).filter(Boolean);
-
-  if (blastEl) {
-    if (downstreamNames.length > 0) {
-      blastEl.innerHTML = `Tripping this asset will directly threaten <strong class="text-white">${downstreamNames.length} dependent nodes</strong>: ${downstreamNames.slice(0, 4).join(', ')}${downstreamNames.length > 4 ? ` and ${downstreamNames.length - 4} others` : ''}.`;
-    } else {
-      blastEl.innerHTML = `Terminal infrastructure node. No downstream dependent services will be disconnected.`;
-    }
-  }
-
-  if (modal) modal.classList.remove('hidden');
-};
-
-window.closeFaultModal = function() {
-  const modal = document.getElementById('faultConfirmModal');
-  if (modal) modal.classList.add('hidden');
-  state.pendingFaultAssetId = null;
-};
-
-window.confirmTriggerFault = async function() {
-    showToast('Manual fault triggered on infrastructure. Initiating cascade assessment.', 'danger');
-  const assetId = state.pendingFaultAssetId;
-  closeFaultModal();
-  if (!assetId) return;
-
-  state.manualFaultIds.add(assetId);
-  state.repairedIds.delete(assetId);
-
-  if (API_BASE) {
-    try {
-      await fetch(`${API_BASE}/assets/${assetId}/fault`, { method: 'POST' });
-    } catch (e) {}
-  }
-
-  const asset = state.assets.find(a => a.id === assetId);
-  if (asset) {
-    asset.status = 'disrupted';
-    asset.failure_reason = 'Manual Operator Test Injection';
-    asset.backup_hours_left = 0;
-  }
-
-  fetchSimulationState();
-  showToast(`⚠️ Simulated manual fault on ${asset ? asset.name : assetId}. Cascading failure initiated!`, 'danger');
-};
-
-window.forceRestoreAsset = function(assetId) {
-  simulateRepairAsset(assetId);
-};
-
-// -------------------------------------------------------------
-// 6-STEP WORKFLOW STATE MACHINE
-// -------------------------------------------------------------
-function updateWorkflowView() {
-  // Step 1: Active Scenario
-  const step1Info = document.getElementById('wfStep1Info');
-  if (step1Info) {
-    const scenNames = {
-      flood: 'Riverine Flood (100-Year)',
-      cyclone: 'Category 4 Cyclone',
-      grid_trip: 'Thermal Baseload Trip',
-      normal: 'Baseline Normal (100%)'
-    };
-    step1Info.textContent = `Hazard: ${scenNames[state.activeScenario] || state.activeScenario}`;
-  }
-
-  // Update Scenario Chips Active State
-  ['flood', 'cyclone', 'grid_trip', 'normal'].forEach(scen => {
-    const chip = document.getElementById(`chip${scen.charAt(0).toUpperCase() + scen.slice(1).replace('_', '')}`);
-    if (chip) {
-      if (state.activeScenario === scen) {
-        chip.className = 'py-1 px-2 rounded-lg text-[11px] font-semibold border transition text-left flex items-center gap-1.5 bg-cyan-950/70 border-cyan-500 text-cyan-300';
-      } else {
-        chip.className = 'py-1 px-2 rounded-lg text-[11px] font-semibold border transition text-left flex items-center gap-1.5 bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200';
-      }
-    }
-  });
-
-  // Step 3: Simulation Clock & Status
-  const wfFeedback = document.getElementById('wfSimStepFeedback');
-  if (wfFeedback) {
-    wfFeedback.textContent = state.simTime > 0 ? `Cascade at T+${state.simTime}h` : 'Ready to advance';
-  }
-
-  // Step 4: Disruptions & Hospital Reserve
-  const elDis = document.getElementById('wfMetricDisrupted');
-  const elRisk = document.getElementById('wfMetricAtRisk');
-  const elRes = document.getElementById('wfMetricResilience');
-  const hospitalHours = document.getElementById('wfHospitalHoursLeft');
-  const hospitalPill = document.getElementById('wfHospitalReservePill');
-
-  const disruptedCount = state.assets.filter(a => a.status === 'disrupted').length;
-  const atRiskCount = state.assets.filter(a => a.status === 'at_risk').length;
-
-  if (elDis) elDis.textContent = disruptedCount;
-  if (elRisk) elRisk.textContent = atRiskCount;
-  if (elRes) {
-    const resEl = document.getElementById('topMetricResilience');
-    elRes.textContent = resEl ? resEl.textContent : '100%';
-  }
-
-  const apexHospital = state.assets.find(a => a.id === 'med-1');
-  if (apexHospital && hospitalHours) {
-    hospitalHours.textContent = `${apexHospital.backup_hours_left || 0}h left / ${apexHospital.backup_cap_hours}h max`;
-    if (hospitalPill) {
-      if (apexHospital.status === 'disrupted') {
-        hospitalPill.className = 'mt-2 p-2 rounded-lg bg-rose-950/60 border border-rose-600 text-[11px] text-rose-300 font-mono animate-pulse';
-        hospitalPill.innerHTML = `🚨 Apex Hospital Generator EXHAUSTED! Critical Blackout!`;
-      } else if (apexHospital.status === 'at_risk') {
-        hospitalPill.className = 'mt-2 p-2 rounded-lg bg-amber-950/50 border border-amber-600 text-[11px] text-amber-300 font-mono';
-        hospitalPill.innerHTML = `🏥 Apex Hospital Running on Backup Generator: <strong>${apexHospital.backup_hours_left}h left</strong>`;
-      } else {
-        hospitalPill.className = 'mt-2 p-2 rounded-lg bg-emerald-950/40 border border-emerald-800 text-[11px] text-emerald-300 font-mono';
-        hospitalPill.innerHTML = `🏥 Apex Hospital: Nominal Grid Feed Protected`;
-      }
-    }
-  }
-
-  // Step 5: Update Top Action
-  if (state.optimizationPlan && state.optimizationPlan.actions && state.optimizationPlan.actions.length > 0) {
-    updateWorkflowStage5(state.optimizationPlan.actions);
-  }
-}
-
-function updateWorkflowStage5(actions) {
-  const topText = document.getElementById('wfTopActionText');
-  const topBenefit = document.getElementById('wfTopActionBenefit');
-
-  if (actions && actions.length > 0) {
-    const top = actions[0];
-    if (topText) topText.textContent = `Priority #1: ${top.asset_name}`;
-    if (topBenefit) topBenefit.textContent = `+${top.downstream_beneficiaries_count} downstream nodes re-energized (${Math.round(top.restoration_score)} pts)`;
-  } else {
-    if (topText) topText.textContent = 'All Systems Fully Operational';
-    if (topBenefit) topBenefit.textContent = 'Zero repairs required in current incident state';
-  }
-}
-
-window.executeWorkflowStage = function(stageNum) {
-  if (stageNum === 1) {
-    const card = document.getElementById('wfCard1');
-    if (card) card.scrollIntoView({ behavior: 'smooth' });
-    showToast('Stage 1: Select disaster hazard scenario from available multi-hazard presets.', 'info');
-  } else if (stageNum === 2) {
-    switchTab('graph');
-    showToast('Stage 2: Inspecting PostGIS-loaded topological dependency graph.', 'info');
-  } else if (stageNum === 3) {
-    stepTime(1);
-  } else if (stageNum === 4) {
-    switchTab('analytics');
-    showToast('Stage 4: Inspecting cross-sector disruption curves and service availability.', 'info');
-  } else if (stageNum === 5) {
-    switchTab('recovery');
-    showToast('Stage 5: Viewing Google OR-Tools optimal restoration dispatch queue.', 'info');
-  } else if (stageNum === 6) {
-    const card = document.getElementById('wfCard6');
-    if (card) card.scrollIntoView({ behavior: 'smooth' });
-    showToast('Stage 6: Comparing baseline outage against DigiTwin optimized recovery outcome.', 'info');
-  }
-};
-
-window.triggerOptimizationFromCard = function() {
-  const btn = document.getElementById('wfBtnRunOpt');
-  if (btn) {
-    btn.innerHTML = '<i data-lucide="loader" class="w-3.5 h-3.5 animate-spin"></i><span>Solving...</span>';
-    lucide.createIcons();
-  }
-
-  setTimeout(() => {
-    fetchOptimizationPlan();
-    if (btn) {
-      btn.innerHTML = '<i data-lucide="cpu" class="w-3.5 h-3.5"></i><span>Re-Solve Plan</span>';
-      lucide.createIcons();
-    }
-    showToast('✅ Recovery plan recomputed with Google OR-Tools MIP solver.', 'success');
-  }, 400);
-};
-
-window.applyImmediatePriorityRepair = function() {
-  if (state.optimizationPlan && state.optimizationPlan.actions && state.optimizationPlan.actions.length > 0) {
-    const top = state.optimizationPlan.actions[0];
-    simulateRepairAsset(top.asset_id);
-  } else {
-    showToast('No repairs needed. Infrastructure network is nominal.', 'info');
-  }
-};
-
-window.runFullWorkflowDemonstration = function() {
-  showToast('🚀 Commencing Automated 6-Step Workflow Demonstration...', 'info', 3000);
-  
-  // Step 1: Set flood
-  setDisasterScenario('flood');
-  
-  setTimeout(() => {
-    // Step 2 & 3: Advance simulation to T+3h
-    stepTime(2);
-    showToast('Step 3: Cascading failure advanced to T+2h.', 'warning', 2500);
-
-    setTimeout(() => {
-      // Step 4: Show disruption
-      updateWorkflowView();
-      showToast('Step 4: Assessed service disruption. Apex Hospital running on backup!', 'danger', 2500);
-
-      setTimeout(() => {
-        // Step 5: Solve recovery
-        fetchOptimizationPlan();
-        showToast('Step 5: Google OR-Tools MIP computed optimal restoration queue.', 'success', 2500);
-
-        setTimeout(() => {
-          // Step 6: Scroll to comparison
-          const card = document.getElementById('wfCard6');
-          if (card) card.scrollIntoView({ behavior: 'smooth' });
-          showToast('Step 6: Plan ready! Baseline 3.8h blackout eliminated.', 'success', 3500);
-        }, 1200);
-      }, 1200);
-    }, 1200);
-  }, 1000);
-};
-
-// -------------------------------------------------------------
-// INSPECTOR DRAWER
-// -------------------------------------------------------------
-function initInspectorDrawer() {
-  selectAndInspectAsset(state.selectedAssetId);
-}
-
-window.selectAndInspectAsset = function(assetId) {
-  state.selectedAssetId = assetId;
-  const asset = state.assets.find(a => a.id === assetId);
-  if (!asset) return;
-
-  const container = document.getElementById('inspectorContent');
-  if (!container) return;
-
-  const meta = SECTOR_META[asset.sector] || { name: asset.sector, color: '#06b6d4', badgeClass: 'badge-wtr' };
-  const incoming = state.edges.filter(e => (e.to_asset_id || e.to) === asset.id).map(e => state.assets.find(a => a.id === (e.from_asset_id || e.from))?.name).filter(Boolean);
-  const outgoing = state.edges.filter(e => (e.from_asset_id || e.from) === asset.id).map(e => state.assets.find(a => a.id === (e.to_asset_id || e.to))?.name).filter(Boolean);
-
-  const statusBadge = asset.status === 'operational'
-    ? '<span class="px-2.5 py-1 rounded text-xs bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 font-bold">Operational</span>'
-    : (asset.status === 'at_risk'
-      ? '<span class="px-2.5 py-1 rounded text-xs bg-amber-500/20 text-amber-400 border border-amber-500/40 font-bold animate-pulse">Running on Battery Backup</span>'
-      : '<span class="px-2.5 py-1 rounded text-xs bg-rose-500/20 text-rose-400 border border-rose-500/40 font-bold animate-pulse">DISRUPTED / OFFLINE</span>');
-
-  const cap = asset.backup_cap_hours || 0;
-  const left = asset.backup_hours_left || 0;
-  const fuelPercent = cap > 0 ? Math.round((left / cap) * 100) : 0;
-
-  container.innerHTML = `
-    <div class="space-y-4">
-      <div class="border-b border-slate-800 pb-3">
-        <div class="flex items-center justify-between gap-2 mb-1">
-          <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold ${meta.badgeClass}">${meta.name}</span>
-          ${statusBadge}
-        </div>
-        <h3 class="text-base font-extrabold text-white mt-1">${asset.name}</h3>
-        <p class="text-xs text-slate-400 mt-0.5">${asset.capacity}</p>
-      </div>
-
-      <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800 space-y-2">
-        <div class="flex justify-between text-xs">
-          <span class="text-slate-400">Criticality Tier:</span>
-          <span class="text-amber-400 font-bold">${'★'.repeat(asset.criticality)} (Level ${asset.criticality})</span>
-        </div>
-        
-        <div class="space-y-1 pt-1">
-          <div class="flex justify-between text-xs">
-            <span class="text-slate-400">Emergency Fuel Reserve:</span>
-            <span class="font-mono text-cyan-400 font-bold">${cap > 0 ? `${left}h left / ${cap}h max` : 'No Backup (Direct Feeder)'}</span>
-          </div>
-          ${cap > 0 ? `
-            <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-              <div class="h-full ${fuelPercent > 50 ? 'bg-cyan-500' : (fuelPercent > 20 ? 'bg-amber-500' : 'bg-rose-500')} transition-all duration-300" style="width: ${fuelPercent}%"></div>
-            </div>
-          ` : ''}
-        </div>
-
-        <div class="flex justify-between text-xs pt-1 border-t border-slate-800/60">
-          <span class="text-slate-400">Estimated Repair Effort:</span>
-          <span class="font-mono text-slate-300">${asset.repair_time_hrs} hrs / $${asset.repair_cost}k</span>
-        </div>
-      </div>
-
-      ${asset.failure_reason ? `
-        <div class="p-2.5 rounded-lg bg-rose-950/40 border border-rose-800/40 text-xs text-rose-300">
-          <strong class="font-semibold block mb-0.5">Failure Diagnostic:</strong>
-          ${asset.failure_reason}
-        </div>
-      ` : ''}
-
-      <div class="space-y-2 text-xs">
-        <div class="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
-          <div class="text-slate-400 font-semibold mb-1">Upstream Providers (${incoming.length}):</div>
-          <div class="text-slate-200">${incoming.length > 0 ? incoming.join(', ') : 'Direct Grid Feeder / Intake'}</div>
-        </div>
-
-        <div class="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
-          <div class="text-slate-400 font-semibold mb-1">Downstream Beneficiaries (${outgoing.length}):</div>
-          <div class="text-slate-200">${outgoing.length > 0 ? outgoing.join(', ') : 'End Terminal Service'}</div>
-        </div>
-      </div>
-
-      <div class="pt-2 flex gap-2">
-        ${asset.status !== 'disrupted' ? `
-          <button onclick="openFaultModal('${asset.id}')" class="flex-1 py-2 px-3 rounded-xl text-xs font-bold transition shadow bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center gap-1.5">
-            <i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i>
-            <span>Trigger Manual Fault</span>
-          </button>
-        ` : `
-          <button onclick="forceRestoreAsset('${asset.id}')" class="flex-1 py-2 px-3 rounded-xl text-xs font-bold transition shadow bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5">
-            <i data-lucide="check-circle" class="w-3.5 h-3.5"></i>
-            <span>Force Restore Asset</span>
-          </button>
-        `}
-      </div>
-    </div>
-  `;
-
-  if (state.leafletMap && state.mapMarkers[assetId]) {
-    state.mapMarkers[assetId].openPopup();
-  }
-
-  lucide.createIcons();
-}
-
-// -------------------------------------------------------------
-// ASSET INVENTORY TABLE (WITH SEARCH & STATUS FILTERS)
-// -------------------------------------------------------------
-window.handleAssetFilterChange = function() {
-  const searchInput = document.getElementById('assetSearchInput');
-  const sectorFilter = document.getElementById('assetSectorFilter');
-  const statusFilter = document.getElementById('assetStatusFilter');
-
-  if (searchInput) state.searchQuery = searchInput.value.toLowerCase().trim();
-  if (sectorFilter) state.filterSector = sectorFilter.value;
-  if (statusFilter) state.filterStatus = statusFilter.value;
-
-  renderAssetInventoryTable();
-};
-
+// ============================================================================
+// ASSET INVENTORY TABLE
+// ============================================================================
 function renderAssetInventoryTable() {
   const tbody = document.getElementById('assetInventoryTableBody');
-  const countDisplay = document.getElementById('assetCountDisplay');
+  const countEl = document.getElementById('assetCountDisplay');
   if (!tbody) return;
 
+  const sQuery = (state.searchQuery || '').toLowerCase();
   const filtered = state.assets.filter(a => {
-    // Sector filter
+    if (a.region !== state.activeRegion) return false;
     if (state.filterSector !== 'ALL' && a.sector !== state.filterSector) return false;
-    // Status filter
     if (state.filterStatus !== 'ALL' && a.status !== state.filterStatus) return false;
-    // Search query
-    if (state.searchQuery) {
-      const matchId = a.id.toLowerCase().includes(state.searchQuery);
-      const matchName = a.name.toLowerCase().includes(state.searchQuery);
-      if (!matchId && !matchName) return false;
-    }
+    if (sQuery && !a.name.toLowerCase().includes(sQuery) && !a.id.toLowerCase().includes(sQuery)) return false;
     return true;
   });
 
-  if (countDisplay) {
-    countDisplay.textContent = `Showing ${filtered.length} of ${state.assets.length} assets`;
-  }
-
-  if (filtered.length === 0) {
-    tbody.innerHTML = `
-      <tr>
-        <td colspan="6" class="py-8 text-center text-slate-500 italic">
-          No infrastructure assets matched your filter criteria.
-        </td>
-      </tr>
-    `;
-    return;
-  }
+  if (countEl) countEl.textContent = `Showing ${filtered.length} of ${state.assets.filter(a => a.region === state.activeRegion).length} regional assets`;
 
   tbody.innerHTML = filtered.map(a => {
-    const meta = SECTOR_META[a.sector] || { name: a.sector, badgeClass: 'badge-wtr' };
-    const statusBadge = a.status === 'operational'
-      ? '<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-400 font-bold border border-emerald-500/30">Operational</span>'
-      : (a.status === 'at_risk'
-        ? '<span class="px-2 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-400 font-bold border border-amber-500/30 animate-pulse">On Backup</span>'
-        : '<span class="px-2 py-0.5 rounded text-[10px] bg-rose-500/20 text-rose-400 font-bold border border-rose-500/30 animate-pulse">Disrupted</span>');
-
-    // Accurate backup semantics
-    let backupString = '';
-    const cap = a.backup_cap_hours || 0;
-    const left = a.backup_hours_left || 0;
-
-    if (cap === 0) {
-      backupString = '<span class="text-slate-500">No Backup (Direct Feeder)</span>';
-    } else if (a.status === 'operational') {
-      backupString = `<span class="text-emerald-400">Nominal (${cap}h standby)</span>`;
-    } else if (a.status === 'at_risk') {
-      backupString = `<span class="text-amber-400 font-bold">${left}h left / ${cap}h max</span>`;
-    } else {
-      backupString = `<span class="text-rose-400 font-bold">0.0h / ${cap}h (Exhausted)</span>`;
-    }
+    const secMeta = SECTOR_META[a.sector] || { color: '#06b6d4', name: a.sector };
+    const statusClass = a.status === 'operational' ? 'text-emerald-400 bg-emerald-950/60 border-emerald-800' : (a.status === 'disrupted' ? 'text-rose-400 bg-rose-950/60 border-rose-800' : 'text-amber-400 bg-amber-950/60 border-amber-800');
 
     return `
-      <tr class="border-b border-slate-800/80 hover:bg-slate-800/30 transition cursor-pointer" onclick="selectAndInspectAsset('${a.id}')">
-        <td class="py-2.5 px-3 font-mono text-xs text-slate-400">${a.id}</td>
+      <tr onclick="selectAndInspectAsset('${a.id}')" class="border-b border-slate-800/80 hover:bg-slate-800/40 cursor-pointer transition">
+        <td class="py-2.5 px-3 font-mono font-bold text-white text-xs">${a.id}</td>
         <td class="py-2.5 px-3">
           <div class="font-bold text-white text-xs">${a.name}</div>
-          <div class="text-[11px] text-slate-400">${a.capacity}</div>
+          <div class="text-[10px] text-slate-400">${a.capacity || 'Nominal capacity'}</div>
         </td>
-        <td class="py-2.5 px-3">
-          <span class="px-2 py-0.5 rounded text-[10px] font-mono ${meta.badgeClass}">${meta.name}</span>
+        <td class="py-2.5 px-3 font-mono text-xs">
+          <span class="px-2 py-0.5 rounded text-[10px]" style="background-color: ${secMeta.color}22; color: ${secMeta.color}; border: 1px solid ${secMeta.color}66;">${secMeta.name}</span>
         </td>
-        <td class="py-2.5 px-3 text-center text-amber-400 font-mono text-xs">${'★'.repeat(a.criticality)}</td>
-        <td class="py-2.5 px-3 text-center font-mono text-xs">${backupString}</td>
-        <td class="py-2.5 px-3 text-center">${statusBadge}</td>
+        <td class="py-2.5 px-3 text-center text-amber-400 text-xs">${'★'.repeat(a.criticality)}</td>
+        <td class="py-2.5 px-3 text-center font-mono text-xs text-slate-300">${a.backup_hours_left || 0}h / ${a.backup_cap_hours || 0}h</td>
+        <td class="py-2.5 px-3 text-center">
+          <span class="px-2 py-0.5 rounded text-[10px] font-bold border uppercase ${statusClass}">${a.status.replace('_', ' ')}</span>
+        </td>
       </tr>
     `;
   }).join('');
 }
 
-// -------------------------------------------------------------
-// ANALYTICS CHARTS (CHART.JS)
-// -------------------------------------------------------------
-function initAnalyticsCharts() {
-  const ctxTimeline = document.getElementById('chartCascadeTimeline');
-  const ctxSectors = document.getElementById('chartSectorHealth');
+window.handleAssetFilterChange = function() {
+  const searchInput = document.getElementById('assetSearchInput');
+  const secFilter = document.getElementById('assetSectorFilter');
+  const statFilter = document.getElementById('assetStatusFilter');
 
+  if (searchInput) state.searchQuery = searchInput.value.trim();
+  if (secFilter) state.filterSector = secFilter.value;
+  if (statFilter) state.filterStatus = statFilter.value;
+
+  renderAssetInventoryTable();
+};
+
+// ============================================================================
+// ANALYTICS & CHARTS
+// ============================================================================
+function initAnalyticsCharts() {
+  if (typeof Chart === 'undefined') return;
+
+  const ctxTimeline = document.getElementById('chartCascadeTimeline');
   if (ctxTimeline) {
     state.charts.timeline = new Chart(ctxTimeline, {
       type: 'line',
       data: {
-        labels: ['T+0h', 'T+1h', 'T+2h', 'T+3h', 'T+4h', 'T+6h', 'T+8h', 'T+12h'],
+        labels: ['T+0h', 'T+2h', 'T+4h', 'T+6h', 'T+8h', 'T+10h', 'T+12h'],
         datasets: [
-          {
-            label: 'Overall Grid Health %',
-            data: [100, 72, 60, 48, 38, 38, 38, 38],
-            borderColor: '#06b6d4',
-            backgroundColor: 'rgba(6, 182, 212, 0.1)',
-            fill: true,
-            tension: 0.35
-          },
-          {
-            label: 'Healthcare Sector Availability %',
-            data: [100, 100, 100, 75, 25, 25, 25, 25],
-            borderColor: '#f43f5e',
-            borderDash: [5, 5],
-            borderWidth: 2,
-            tension: 0.35
-          }
+          { label: 'Grid Resilience Score (%)', data: [85, 75, 58, 45, 40, 38, 38], borderColor: '#06b6d4', backgroundColor: 'rgba(6,182,212,0.1)', fill: true, tension: 0.3 },
+          { label: 'ICU / Hospital Power (%)', data: [100, 100, 70, 0, 0, 0, 0], borderColor: '#f43f5e', borderDash: [5, 5], tension: 0.3 }
         ]
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        plugins: {
-          legend: { labels: { color: '#94a3b8', font: { size: 11, family: 'JetBrains Mono' } } }
-        },
+        plugins: { legend: { labels: { color: '#94a3b8', font: { size: 10 } } } },
         scales: {
-          y: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8' } },
-          x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8' } }
+          x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#64748b' } },
+          y: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#64748b' } }
         }
       }
     });
   }
 
-  if (ctxSectors) {
-    state.charts.sectors = new Chart(ctxSectors, {
+  const ctxSector = document.getElementById('chartSectorHealth');
+  if (ctxSector) {
+    state.charts.sector = new Chart(ctxSector, {
       type: 'bar',
       data: {
-        labels: ['Power', 'Water', 'Health', 'Telecom', 'Transport'],
-        datasets: [{
-          label: 'Operational Availability %',
-          data: [60, 40, 50, 75, 100],
-          backgroundColor: ['#f59e0b', '#06b6d4', '#f43f5e', '#a855f7', '#10b981'],
-          borderRadius: 6
-        }]
+        labels: ['Power', 'Water', 'Medical', 'Telecom', 'Transport'],
+        datasets: [{ label: 'Availability (%)', data: [80, 60, 100, 75, 100], backgroundColor: ['#f59e0b', '#06b6d4', '#f43f5e', '#a855f7', '#10b981'] }]
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         plugins: { legend: { display: false } },
         scales: {
-          y: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8' } },
-          x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8' } }
+          x: { grid: { display: false }, ticks: { color: '#94a3b8' } },
+          y: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#64748b' } }
         }
       }
     });
@@ -1598,691 +1609,292 @@ function initAnalyticsCharts() {
 }
 
 function updateAnalyticsCharts() {
-  if (!state.charts.sectors) return;
-
+  if (!state.charts.sector) return;
+  const regAssets = state.assets.filter(a => a.region === state.activeRegion);
   const sectors = ['PWR', 'WTR', 'MED', 'TEL', 'TRN'];
-  const percentages = sectors.map(sec => {
-    const total = state.assets.filter(a => a.sector === sec).length;
-    const active = state.assets.filter(a => a.sector === sec && a.status === 'operational').length;
-    return total > 0 ? Math.round((active / total) * 100) : 100;
+
+  const avails = sectors.map(sec => {
+    const secAssets = regAssets.filter(a => a.sector === sec);
+    if (secAssets.length === 0) return 100;
+    const operationalCount = secAssets.filter(a => a.status === 'operational').length;
+    return Math.round((operationalCount / secAssets.length) * 100);
   });
 
-  state.charts.sectors.data.datasets[0].data = percentages;
-
-  // Highlight lowest sector in red
-  let minVal = 101;
-  let minIdx = -1;
-  percentages.forEach((val, idx) => {
-    if (val < minVal) {
-      minVal = val;
-      minIdx = idx;
-    }
-  });
-
-  const baseColors = ['#f59e0b', '#06b6d4', '#f43f5e', '#a855f7', '#10b981'];
-  if (minIdx !== -1 && minVal < 100) {
-    baseColors[minIdx] = '#f43f5e';
-  }
-  state.charts.sectors.data.datasets[0].backgroundColor = baseColors;
-  state.charts.sectors.update();
-
-  // Dynamic curves based on scenario
-  if (state.charts.timeline) {
-    let gridCurve = [100, 72, 60, 48, 38, 38, 38, 38];
-    let medCurve = [100, 100, 100, 75, 25, 25, 25, 25];
-
-    if (state.activeScenario === 'normal') {
-      gridCurve = [100, 100, 100, 100, 100, 100, 100, 100];
-      medCurve = [100, 100, 100, 100, 100, 100, 100, 100];
-    } else if (state.activeScenario === 'cyclone') {
-      gridCurve = [100, 65, 55, 45, 40, 40, 40, 40];
-      medCurve = [100, 100, 80, 50, 30, 30, 30, 30];
-    } else if (state.activeScenario === 'grid_trip') {
-      gridCurve = [100, 45, 40, 35, 30, 30, 30, 30];
-      medCurve = [100, 75, 50, 25, 25, 25, 25, 25];
-    }
-
-    state.charts.timeline.data.datasets[0].data = gridCurve;
-    state.charts.timeline.data.datasets[1].data = medCurve;
-    state.charts.timeline.update();
-  }
-
-  // Update Incident Summary Banner
-  updateIncidentSummaryBar(percentages);
+  state.charts.sector.data.datasets[0].data = avails;
+  state.charts.sector.update();
 }
 
-function updateIncidentSummaryBar(percentages) {
-  const hazardEl = document.getElementById('summaryHazardBadge');
-  const resEl = document.getElementById('summaryResilienceScore');
-  const mostImpEl = document.getElementById('summaryMostImpactedSector');
-  const hospEl = document.getElementById('summaryHospitalRisk');
-
-  const scenNames = {
-    flood: 'Riverine Flood (100-Year)',
-    cyclone: 'Category 4 Cyclone',
-    grid_trip: 'Thermal Baseload Trip',
-    normal: 'Nominal Baseline'
-  };
-
-  if (hazardEl) hazardEl.textContent = scenNames[state.activeScenario] || state.activeScenario;
-
-  const topRes = document.getElementById('topMetricResilience');
-  if (resEl && topRes) resEl.textContent = topRes.textContent;
-
-  const sectorNames = ['Power (PWR)', 'Water (WTR)', 'Healthcare (MED)', 'Telecom (TEL)', 'Transport (TRN)'];
-  let lowestIdx = 0;
-  let lowestVal = percentages[0];
-  percentages.forEach((p, idx) => {
-    if (p < lowestVal) {
-      lowestVal = p;
-      lowestIdx = idx;
-    }
-  });
-
-  if (mostImpEl) {
-    if (lowestVal >= 100) {
-      mostImpEl.textContent = 'None (All Nominal)';
-      mostImpEl.className = 'text-xs font-bold text-emerald-400';
-    } else {
-      mostImpEl.textContent = `${sectorNames[lowestIdx]} (${lowestVal}% OK)`;
-      mostImpEl.className = 'text-xs font-bold text-rose-400';
-    }
-  }
-
-  const apex = state.assets.find(a => a.id === 'med-1');
-  if (hospEl && apex) {
-    if (apex.status === 'disrupted') {
-      hospEl.textContent = '1,200 ICU/Trauma Beds Blacked Out';
-      hospEl.className = 'text-xs font-bold text-rose-400 animate-pulse';
-    } else if (apex.status === 'at_risk') {
-      hospEl.textContent = `1,200 Beds on Battery (${apex.backup_hours_left}h left)`;
-      hospEl.className = 'text-xs font-bold text-amber-400';
-    } else {
-      hospEl.textContent = 'All Trauma Centers Protected';
-      hospEl.className = 'text-xs font-bold text-emerald-400';
-    }
+function updateWorkflowView() {
+  // Synchronize 6-step simulator cards
+  const elSimName = document.getElementById('wfScenarioName');
+  if (elSimName) {
+    const scNames = { flood: 'Riverine Flood Inundation', cyclone: 'Severe Coastal Cyclone', grid_trip: 'Thermal Plant Trip', normal: 'Nominal Baseline' };
+    elSimName.textContent = scNames[state.activeScenario] || state.activeScenario;
   }
 }
 
-function updateTopMetrics(apiData = null) {
-  let resilience = 100;
-  let operational = 22;
-  let atRisk = 0;
-  let disrupted = 0;
+function updateWorkflowStage5(actions) {
+  // Update Stage 5 in 6-Step workflow
+  const el = document.getElementById('wfStage5QueueCount');
+  if (el) el.textContent = `${actions.length} actions queued`;
+}
 
-  if (apiData) {
-    resilience = apiData.resilience_score;
-    operational = apiData.operational_count;
-    atRisk = apiData.at_risk_count;
-    disrupted = apiData.disrupted_count;
-  } else {
-    operational = state.assets.filter(a => a.status === 'operational').length;
-    atRisk = state.assets.filter(a => a.status === 'at_risk').length;
-    disrupted = state.assets.filter(a => a.status === 'disrupted').length;
+// ============================================================================
+// REPORT EXPORT & EXECUTIVE PREVIEW (PDF / CSV)
+// ============================================================================
+window.downloadReport = function(format = 'csv') {
+  if (format === 'csv') {
+    const region = state.activeRegion;
+    const scenario = state.activeScenario;
+    const time = state.simTime;
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 
-    let totalWeight = 0;
-    let healthyWeight = 0;
-    state.assets.forEach(a => {
-      totalWeight += a.criticality;
-      if (a.status === 'operational') healthyWeight += a.criticality;
-      else if (a.status === 'at_risk') healthyWeight += a.criticality * 0.6;
+    if (API_BASE) {
+      window.open(`${API_BASE}/export/report/csv?scenario_id=${scenario}&region=${region}&time_hour=${time}`, '_blank');
+      return;
+    }
+
+    // Client-side CSV generation fallback
+    const activeAssets = state.assets.filter(a => a.region === state.activeRegion);
+    let csvContent = 'data:text/csv;charset=utf-8,';
+    csvContent += 'DIGITWIN: EMERGENCY INFRASTRUCTURE DAMAGE & RECOVERY ASSESSMENT REPORT\n';
+    csvContent += `Generated At,${new Date().toUTCString()}\n`;
+    csvContent += `Target Authority,Andhra Pradesh State Disaster Management Authority (APSDMA)\n`;
+    csvContent += `Region,${region.toUpperCase()}\n`;
+    csvContent += `Active Scenario,${scenario}\n`;
+    csvContent += `Simulation Time Offset,T+${time}h\n`;
+    csvContent += `Data Disclaimer,EXPERIMENTAL DECISION-SUPPORT PROTOTYPE. All demonstration data and simulation results are simulated.\n\n`;
+
+    csvContent += 'Asset ID,Asset Name,Sector,Status,Capacity (%),Criticality,Backup Hours Left,Repair Cost ($k),Failure Reason\n';
+    activeAssets.forEach(a => {
+      csvContent += `"${a.id}","${a.name}","${a.sector}","${a.status}","${a.operational_capacity || 100}%",${a.criticality},${a.backup_hours_left || 0},${a.repair_cost || 50},"${a.failure_reason || 'Nominal'}"\n`;
     });
-    resilience = Math.round((healthyWeight / Math.max(1, totalWeight)) * 100);
+
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `DIGITWIN_Report_${region}_${timestamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast('Incident Assessment Report downloaded as CSV.', 'success');
+  } else if (format === 'pdf') {
+    if (API_BASE) {
+      window.open(`${API_BASE}/export/report/html?scenario_id=${state.activeScenario}&region=${state.activeRegion}&time_hour=${state.simTime}`, '_blank');
+    } else {
+      openReportModal();
+    }
   }
+};
 
-  const elResilience = document.getElementById('topMetricResilience');
-  const elResilienceBar = document.getElementById('topMetricResilienceBar');
-  const elOperational = document.getElementById('topMetricOperational');
-  const elAtRisk = document.getElementById('topMetricAtRisk');
-  const elDisrupted = document.getElementById('topMetricDisrupted');
+window.openAboutModal = function() {
+  const modal = document.getElementById('aboutModal');
+  if (modal) modal.classList.remove('hidden');
+};
 
-  if (elResilience) elResilience.textContent = `${resilience}%`;
-  if (elResilienceBar) {
-    elResilienceBar.style.width = `${resilience}%`;
-    elResilienceBar.className = `h-full rounded-full transition-all duration-300 ${
-      resilience > 75 ? 'bg-emerald-500' : (resilience > 40 ? 'bg-amber-500' : 'bg-rose-500')
-    }`;
+window.closeAboutModal = function() {
+  const modal = document.getElementById('aboutModal');
+  if (modal) modal.classList.add('hidden');
+};
+
+window.openReportModal = function() {
+  const modal = document.getElementById('reportModal');
+  if (modal) {
+    modal.classList.remove('hidden');
+    populateReportModalContent();
   }
+};
 
-  if (elOperational) elOperational.textContent = operational;
-  if (elAtRisk) elAtRisk.textContent = atRisk;
-  if (elDisrupted) elDisrupted.textContent = disrupted;
+window.closeReportModal = function() {
+  const modal = document.getElementById('reportModal');
+  if (modal) modal.classList.add('hidden');
+};
+
+function populateReportModalContent() {
+  const container = document.getElementById('reportModalPreview');
+  if (!container) return;
+
+  const regAssets = state.assets.filter(a => a.region === state.activeRegion);
+  const disrupted = regAssets.filter(a => a.status === 'disrupted');
+  const atRisk = regAssets.filter(a => a.status === 'at_risk' || a.status === 'degraded');
+  const operational = regAssets.filter(a => a.status === 'operational');
+
+  let healthyWeight = 0, totalWeight = 0;
+  regAssets.forEach(a => {
+    totalWeight += a.criticality;
+    healthyWeight += a.criticality * ((a.operational_capacity || 100) / 100);
+  });
+  const resilience = totalWeight > 0 ? Math.round((healthyWeight / totalWeight) * 100) : 100;
+
+  container.innerHTML = `
+    <div class="space-y-4 text-xs font-sans text-slate-300">
+      <div class="flex items-center justify-between border-b border-slate-700 pb-2">
+        <div>
+          <h2 class="text-base font-bold text-white">DIGITWIN Executive Disaster Assessment</h2>
+          <p class="text-[11px] text-slate-400">Jurisdiction: <strong class="text-cyan-400 uppercase">${state.activeRegion}</strong> • Active Hazard: <strong class="text-amber-400">${state.activeScenario.toUpperCase()}</strong></p>
+        </div>
+        <div class="text-right font-mono text-[11px]">
+          <div>Generated: ${new Date().toLocaleTimeString()}</div>
+          <div class="text-emerald-400 font-bold">Resilience: ${resilience}%</div>
+        </div>
+      </div>
+
+      <div class="p-3 rounded-lg bg-rose-950/40 border border-rose-800/60 text-rose-300 text-[11px]">
+        <strong>MANDATORY APSDMA DISCLAIMER:</strong> This application is an experimental decision-support prototype. Demonstration data and simulation outputs are not official government data, operational disaster forecasts or emergency instructions. All results require validation before real-world use.
+      </div>
+
+      <div class="grid grid-cols-4 gap-2 text-center font-mono">
+        <div class="p-2 rounded bg-slate-900 border border-slate-800"><div class="text-[10px] text-slate-400">Total</div><div class="font-bold text-white">${regAssets.length}</div></div>
+        <div class="p-2 rounded bg-slate-900 border border-slate-800"><div class="text-[10px] text-emerald-400">Nominal</div><div class="font-bold text-emerald-400">${operational.length}</div></div>
+        <div class="p-2 rounded bg-slate-900 border border-slate-800"><div class="text-[10px] text-amber-400">Backup/Risk</div><div class="font-bold text-amber-400">${atRisk.length}</div></div>
+        <div class="p-2 rounded bg-slate-900 border border-slate-800"><div class="text-[10px] text-rose-400">Disrupted</div><div class="font-bold text-rose-400">${disrupted.length}</div></div>
+      </div>
+
+      <div>
+        <h4 class="font-bold text-white mb-1.5 uppercase font-mono text-[11px]">Priority Restoration Queue (Google OR-Tools MIP Dispatch)</h4>
+        <div class="max-h-48 overflow-y-auto border border-slate-800 rounded-lg">
+          <table class="w-full text-left text-[11px]">
+            <thead class="bg-slate-900 text-slate-400 sticky top-0 font-mono">
+              <tr><th class="p-1.5">Rank</th><th class="p-1.5">Asset</th><th class="p-1.5">Sector</th><th class="p-1.5">Score</th><th class="p-1.5">Status</th></tr>
+            </thead>
+            <tbody>
+              ${(state.optimizationPlan?.actions || []).map(act => `
+                <tr class="border-t border-slate-800">
+                  <td class="p-1.5 font-bold font-mono text-cyan-400">#${act.priority_rank}</td>
+                  <td class="p-1.5 font-semibold text-white">${act.asset_name}</td>
+                  <td class="p-1.5">${act.sector}</td>
+                  <td class="p-1.5 font-mono">${act.restoration_score}</td>
+                  <td class="p-1.5 font-bold ${act.is_feasible ? 'text-emerald-400' : 'text-rose-400'}">${act.is_feasible ? 'FEASIBLE' : 'BLOCKED'}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
-
-// ----------------------------------------------------
-// UI: Sidebar Drawer (Google Maps Style)
-// ----------------------------------------------------
+// ============================================================================
+// SIDEBAR & GOOGLE MAPS STYLE DRAWER BEHAVIOR
+// ============================================================================
 const btnToggleSidebar = document.getElementById('btnToggleSidebar');
 const btnCloseSidebar = document.getElementById('btnCloseSidebar');
 const navSidebar = document.getElementById('navSidebar');
 const sidebarBackdrop = document.getElementById('sidebarBackdrop');
 
 function openSidebar() {
+  if (!navSidebar) return;
   navSidebar.classList.remove('-translate-x-full');
-  sidebarBackdrop.classList.remove('hidden');
-  // trigger reflow
-  void sidebarBackdrop.offsetWidth;
-  sidebarBackdrop.classList.remove('opacity-0');
-  sidebarBackdrop.classList.add('opacity-100');
+  if (sidebarBackdrop) {
+    sidebarBackdrop.classList.remove('hidden');
+    void sidebarBackdrop.offsetWidth;
+    sidebarBackdrop.classList.remove('opacity-0');
+    sidebarBackdrop.classList.add('opacity-100');
+  }
 }
 
 function closeSidebar() {
+  if (!navSidebar) return;
   navSidebar.classList.add('-translate-x-full');
-  sidebarBackdrop.classList.remove('opacity-100');
-  sidebarBackdrop.classList.add('opacity-0');
-  setTimeout(() => {
-    sidebarBackdrop.classList.add('hidden');
-  }, 300);
+  if (sidebarBackdrop) {
+    sidebarBackdrop.classList.remove('opacity-100');
+    sidebarBackdrop.classList.add('opacity-0');
+    setTimeout(() => sidebarBackdrop.classList.add('hidden'), 300);
+  }
 }
 
-if(btnToggleSidebar) btnToggleSidebar.addEventListener('click', openSidebar);
-if(btnCloseSidebar) btnCloseSidebar.addEventListener('click', closeSidebar);
-if(sidebarBackdrop) sidebarBackdrop.addEventListener('click', closeSidebar);
+if (btnToggleSidebar) btnToggleSidebar.addEventListener('click', openSidebar);
+if (btnCloseSidebar) btnCloseSidebar.addEventListener('click', closeSidebar);
+if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', closeSidebar);
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !navSidebar.classList.contains('-translate-x-full')) {
+  if (e.key === 'Escape') {
     closeSidebar();
+    closeAboutModal();
+    closeReportModal();
+    closeFaultModal();
+    closeIncidentModal();
   }
 });
 
-// Re-adjust map sizing when sidebar changes
-navSidebar.addEventListener('transitionend', () => {
-  if (window.map) window.map.invalidateSize();
-});
-
-// ----------------------------------------------------
-// UI: Intro Animation
-// ----------------------------------------------------
-const introSplash = document.getElementById('introSplash');
-const introLogo = document.getElementById('introLogo');
-const introLine = document.getElementById('introLine');
-const introSubtitle = document.getElementById('introSubtitle');
-
-if (introSplash && !sessionStorage.getItem('introPlayed')) {
-  sessionStorage.setItem('introPlayed', 'true');
-  
-  // Sequence
-  setTimeout(() => {
-    introLogo.classList.remove('opacity-0', 'scale-95');
-    introLogo.classList.add('opacity-100', 'scale-100');
-  }, 400);
-
-  setTimeout(() => {
-    introLine.style.width = '200px';
-  }, 1000);
-
-  setTimeout(() => {
-    introSubtitle.classList.remove('opacity-0');
-    introSubtitle.classList.add('opacity-100');
-  }, 1500);
-
-  setTimeout(() => {
-    introSplash.classList.remove('opacity-100');
-    introSplash.classList.add('opacity-0');
-    setTimeout(() => {
-      introSplash.classList.add('hidden');
-      if(window.map) window.map.invalidateSize();
-    }, 500);
-  }, 3000);
-} else if (introSplash) {
-  introSplash.classList.add('hidden');
-}
-
-// ----------------------------------------------------
-// UI: Update tab clicks to close sidebar on mobile
-// ----------------------------------------------------
-document.querySelectorAll('.nav-tab-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    closeSidebar();
+if (navSidebar) {
+  navSidebar.addEventListener('transitionend', () => {
+    if (state.leafletMap) state.leafletMap.invalidateSize();
   });
-});
-
-// ----------------------------------------------------
-// UI: Resource-Aware Response Planner Logic
-// ----------------------------------------------------
-
-window.lastBaselineRun = null;
-
-function getResourceInputs() {
-    const inputs = document.querySelectorAll('.rp-input');
-    const resources = { teams: 0, techs: 0, vehicles: 0, heavy: 0, power: 0, pumps: 0, kits: 0, consumables: 0 };
-    let totalCount = 0;
-    inputs.forEach(input => {
-        const val = parseInt(input.value) || 0;
-        if(val > 0) {
-            totalCount += val;
-            const cat = input.getAttribute('data-cat');
-            if(resources[cat] !== undefined) {
-                resources[cat] += val;
-            }
-        }
-    });
-    return { resources, totalCount };
 }
 
-function calculateOptimizationResult(resources, assets) {
-    let simResources = {...resources};
-    const downAssets = assets.filter(a => a.status === 'disrupted' || a.status === 'at_risk');
-    
-    let plannedAssets = [];
-    let explanations = [];
-    
-    downAssets.forEach((asset) => {
-        let reqTeams = 1, reqVehicles = 1, reqHeavy = 0, reqTechs = 0, reqPumps = 0;
-        let requirementText = [];
-        
-        if(asset.criticality === 5) { reqTeams = 2; reqVehicles = 2; }
-        if(asset.name.toLowerCase().includes('water') || asset.name.toLowerCase().includes('pump')) {
-            reqTeams = 0; reqPumps = 1; reqTechs = 1;
-            requirementText.push('1 Pump', '1 Tech');
-        } else if (asset.name.toLowerCase().includes('substation') || asset.name.toLowerCase().includes('grid')) {
-            reqTeams = 0; reqTechs = 2;
-            reqHeavy = (asset.criticality === 5) ? 1 : 0;
-            requirementText.push(reqTechs + ' Techs');
-            if(reqHeavy > 0) requirementText.push(reqHeavy + ' Heavy');
-        } else {
-            requirementText.push(reqTeams + ' Teams');
-        }
-        requirementText.push(reqVehicles + ' Veh');
-        
-        let newAsset = {...asset};
-        newAsset._reqText = requirementText.join(', ');
-        newAsset._reqs = { teams: reqTeams, techs: reqTechs, vehicles: reqVehicles, heavy: reqHeavy, pumps: reqPumps };
-        plannedAssets.push(newAsset);
-    });
-    
-    // Sort by Risk Priority (Descending)
-    plannedAssets.sort((a, b) => b.criticality - a.criticality);
-    
-    let feasibleCount = 0;
-    let blockedCount = 0;
-    
-    plannedAssets.forEach(asset => {
-        const reqs = asset._reqs;
-        let isFeasible = true;
-        let reason = [];
-        
-        if (reqs.teams > 0 && simResources.teams < reqs.teams) {
-            isFeasible = false; reason.push('Teams');
-        }
-        if (reqs.techs > 0 && simResources.techs < reqs.techs) {
-            isFeasible = false; reason.push('Techs');
-        }
-        if (simResources.vehicles < reqs.vehicles) {
-            isFeasible = false; reason.push('Vehicles');
-        }
-        if (reqs.heavy > 0 && simResources.heavy < reqs.heavy) {
-            isFeasible = false; reason.push('Heavy Equip');
-        }
-        if (reqs.pumps > 0 && simResources.pumps < reqs.pumps) {
-            isFeasible = false; reason.push('Pumps');
-        }
-        
-        asset._isFeasible = isFeasible;
-        asset._blockedReason = reason.length > 0 ? ` (Missing ${reason.join(', ')})` : '';
-        
-        if (isFeasible) {
-            feasibleCount++;
-            simResources.teams = Math.max(0, simResources.teams - reqs.teams);
-            simResources.techs = Math.max(0, simResources.techs - reqs.techs);
-            simResources.vehicles = Math.max(0, simResources.vehicles - reqs.vehicles);
-            simResources.heavy = Math.max(0, simResources.heavy - reqs.heavy);
-            simResources.pumps = Math.max(0, simResources.pumps - reqs.pumps);
-        } else {
-            blockedCount++;
-            if (asset.criticality === 5) {
-                explanations.push(`Critical incident '${asset.name}' is blocked missing ${reason.join(', ')}.`);
-            }
-        }
-    });
-    
-    plannedAssets.sort((a, b) => {
-        if (a._isFeasible && !b._isFeasible) return -1;
-        if (!a._isFeasible && b._isFeasible) return 1;
-        return b.criticality - a.criticality;
-    });
-    
-    return { plannedAssets, feasibleCount, blockedCount, explanations, endResources: simResources };
-}
-
-function renderQueue(result, isSimulation = false) {
-    const tbody = document.getElementById('rp-table-body');
-    const countDisplay = document.getElementById('rp-total-count');
-    
-    let explanationDiv = document.getElementById('rp-explanation');
-    if (!explanationDiv && tbody) {
-        const tableContainer = tbody.closest('table').parentElement;
-        explanationDiv = document.createElement('div');
-        explanationDiv.id = 'rp-explanation';
-        explanationDiv.className = 'mt-3 p-3 bg-slate-900 border border-slate-700 rounded text-xs text-slate-300';
-        tableContainer.parentElement.insertBefore(explanationDiv, tableContainer.nextSibling);
-    }
-    
-    
-    if (!tbody) return;
-    
-    const titleEl = document.getElementById('rp-queue-title');
-    if (titleEl) {
-        titleEl.innerText = `Prioritized Incident Queue — ${result.plannedAssets.length} Active Incidents`;
-    }
-    
-    tbody.innerHTML = '';
-
-    
-    result.plannedAssets.forEach((asset, index) => {
-        let feasColor = asset._isFeasible ? 'text-emerald-400' : 'text-rose-400';
-        let feasText = asset._isFeasible ? 'Feasible' : 'Blocked' + asset._blockedReason;
-        
-        let riskBadge = '';
-        if (asset.criticality === 5) riskBadge = '<span class="text-rose-400 font-semibold border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 rounded">Critical</span>';
-        else if (asset.criticality >= 4) riskBadge = '<span class="text-amber-400 font-semibold border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 rounded">High</span>';
-        else riskBadge = '<span class="text-cyan-400 font-semibold border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 rounded">Medium</span>';
-        
-        tbody.innerHTML += `
-            <tr class="${isSimulation ? 'bg-indigo-900/10' : ''}">
-              <td class="py-2">${index + 1}</td>
-              <td class="py-2 cursor-pointer hover:text-cyan-400" onclick="selectAndInspectAsset(\'${asset.id}\')">${asset.name}</td>
-              <td class="py-2">${riskBadge}</td>
-              <td class="py-2 text-slate-400 text-[10px]">${asset._reqText}</td>
-              <td class="py-2"><span class="${feasColor} text-[11px]">${feasText}</span></td>
-            </tr>
-        `;
-    });
-    
-    if (result.plannedAssets.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" class="py-4 text-center text-slate-500">No active incidents require repair.</td></tr>';
-        if(explanationDiv) explanationDiv.innerHTML = "No active incidents.";
-    } else {
-        const timeStr = new Date().toLocaleTimeString();
-        if(explanationDiv) {
-            let html = `<div class="font-semibold text-cyan-400 mb-1">${isSimulation ? 'What-If Simulation Result' : 'Optimization Result'} (${timeStr})</div>`;
-            
-            if (isSimulation) {
-                html += `<p class="mb-2 text-amber-300">Displaying temporary simulation scenario.</p>`;
-            } else {
-                html += `<p class="mb-2 text-emerald-400">Optimization completed using the current resource inventory.</p>`;
-            }
-            
-            let exp = [...result.explanations];
-            if (result.feasibleCount > 0 && result.blockedCount > 0) {
-                exp.push(`Response order adjusted: Feasible incidents prioritized over blocked ones.`);
-            } else if (result.blockedCount === 0 && result.plannedAssets.length > 0) {
-                exp.push(`All ${result.plannedAssets.length} active incidents are fully feasible with current resources.`);
-            }
-            
-            html += `<ul class="list-disc pl-4 space-y-1">` + exp.map(e => `<li>${e}</li>`).join('') + `</ul>`;
-            
-            if (isSimulation && window.lastBaselineRun) {
-                // Compare with baseline
-                const baselineFeasible = window.lastBaselineRun.feasibleCount;
-                const simFeasible = result.feasibleCount;
-                if (simFeasible > baselineFeasible) {
-                    html += `<div class="mt-2 text-emerald-400">Simulation unlocks ${simFeasible - baselineFeasible} additional incident(s) compared to baseline!</div>`;
-                } else if (simFeasible < baselineFeasible) {
-                    html += `<div class="mt-2 text-rose-400">Simulation results in ${baselineFeasible - simFeasible} fewer feasible incident(s) compared to baseline.</div>`;
-                } else {
-                    html += `<div class="mt-2 text-slate-400">Simulation yields same feasibility count as baseline.</div>`;
-                }
-            }
-            
-            explanationDiv.innerHTML = html;
-        }
-    }
-}
-
-function updateResourcePlanner() {
-    if (!state || !state.assets) return;
-    
-    // Disable buttons temporarily to show loading
-    const btns = [document.getElementById('btnRerunOptimizer'), document.getElementById('btnRunOptimizer')];
-    btns.forEach(b => { if(b) { b.style.opacity = '0.5'; b.style.pointerEvents = 'none'; } });
-    
-    setTimeout(() => {
-        const { resources, totalCount } = getResourceInputs();
-        const countDisplay = document.getElementById('rp-total-count');
-        if(countDisplay) countDisplay.innerText = totalCount;
-        
-        const result = calculateOptimizationResult(resources, state.assets);
-        window.lastBaselineRun = result;
-        renderQueue(result, false);
-        if (result.blockedCount > 0) {
-            showToast(`Optimization completed with constraints. ${result.blockedCount} incident(s) remain blocked because required resources are unavailable.`, 'warning');
-        } else {
-            showToast(`Optimization completed. The response plan has been updated using the current resource inventory.`, 'success');
-        }
-        btns.forEach(b => { if(b) { b.style.opacity = '1'; b.style.pointerEvents = 'auto'; } });
-    }, 300); // Simulate network/computation delay
-}
-
-function simulateScenario() {
-    if (!state || !state.assets) return;
-    
-    const btn = document.getElementById('btnSimulateScenario');
-    if(btn) { btn.style.opacity = '0.5'; btn.style.pointerEvents = 'none'; }
-    
-    setTimeout(() => {
-        const { resources, totalCount } = getResourceInputs();
-        const countDisplay = document.getElementById('rp-total-count');
-        if(countDisplay) countDisplay.innerText = totalCount + ' (Sim)';
-        
-        // If there's no baseline run yet, run it implicitly
-        if (!window.lastBaselineRun) {
-            window.lastBaselineRun = calculateOptimizationResult(resources, state.assets);
-        }
-        
-        const result = calculateOptimizationResult(resources, state.assets);
-        renderQueue(result, true);
-        showToast(`Scenario simulation completed. The updated response plan is ready for comparison.`, 'info');
-        if(btn) { btn.style.opacity = '1'; btn.style.pointerEvents = 'auto'; }
-    }, 300);
-}
-
-// Overwrite the original hook
-document.addEventListener('DOMContentLoaded', () => {
-    // If not manually triggered, we can hook it into simulation ticks
-    const origSimUpdate = window.updateWorkflowStage6;
-    window.updateWorkflowStage6 = function() {
-        if(origSimUpdate) origSimUpdate();
-        updateResourcePlanner();
-    }
-});
-
-// Overwrite the original hook
-
-
-// -------------------------------------------------------------
-
-window.selectRegion = function(regionId) {
-    if (!state.leafletMap) return;
-    state.activeRegion = regionId;
-    
-    if (regionId !== 'custom') {
-        state.searchCenter = null;
-        const optCustom = document.getElementById('optCustomRegion');
-        if (optCustom) optCustom.classList.add('hidden');
-    }
-    
-    // Clear inspector to prevent cross-region confusion
-    state.selectedAssetId = null;
-    const ai = document.getElementById('assetInspector');
-    if (ai) ai.innerHTML = '<div class="p-4 text-sm text-slate-400">Select an asset in the current region to view telemetry.</div>';
-    
-    // Refresh markers based on the new region filter
-    renderMapMarkers();
-    
-    const diag = document.getElementById('diagnosticOverlay');
-    const markerCount = Object.keys(state.mapMarkers).length;
-    
-    if (markerCount === 0) {
-        if (diag) {
-            diag.classList.remove('hidden');
-            diag.classList.add('flex');
-            diag.querySelector('h3').textContent = regionId === 'custom' ? 'No Infrastructure Found' : 'No Geolocated Assets Found';
-            diag.querySelector('p').textContent = regionId === 'custom' ? 'No existing infrastructure assets were found near this location.' : 'The selected region contains no valid infrastructure data in the current dataset.';
-        }
-        if (regionId === 'empty' || regionId === 'kaza') {
-            state.leafletMap.setView([16.42, 80.60], 13);
-        } else if (regionId === 'palakollu') {
-            state.leafletMap.setView([16.5265, 81.7289], 13);
-        } else if (regionId === 'custom' && state.searchCenter) {
-            state.leafletMap.setView(state.searchCenter, 14);
-        } else {
-            state.leafletMap.setView([16.535, 81.530], 12);
-        }
-        showToast('No infrastructure assets found in selected area.', 'warning');
-    } else {
-        if (diag) {
-            diag.classList.remove('flex');
-            diag.classList.add('hidden');
-        }
-        fitMapToAssets();
-        showToast(regionId === 'custom' ? `Found ${markerCount} regional assets near incident.` : `Region selected successfully. Showing ${markerCount} regional assets.`, 'success');
-    }
-}
-// GEOSPATIAL INPUT & INCIDENT REPORTING
-// -------------------------------------------------------------
+// ============================================================================
+// GEOSPATIAL INCIDENT REPORTING MODAL
+// ============================================================================
 window.openIncidentModal = function() {
-    document.getElementById('incidentModal').classList.remove('hidden');
-    if (!document.getElementById('incLat').value && state.leafletMap) {
-        const center = state.leafletMap.getCenter();
-        document.getElementById('incLat').value = center.lat.toFixed(6);
-        document.getElementById('incLng').value = center.lng.toFixed(6);
-    }
-}
+  const modal = document.getElementById('incidentModal');
+  if (modal) modal.classList.remove('hidden');
+  if (!document.getElementById('incLat').value && state.leafletMap) {
+    const center = state.leafletMap.getCenter();
+    document.getElementById('incLat').value = center.lat.toFixed(6);
+    document.getElementById('incLng').value = center.lng.toFixed(6);
+  }
+};
+
 window.closeIncidentModal = function() {
-    document.getElementById('incidentModal').classList.add('hidden');
-    if(state.leafletMap) state.leafletMap.off('click');
-    document.getElementById('leafletMapContainer').style.cursor = '';
-    if (state.tempPickerMarker) {
-        state.leafletMap.removeLayer(state.tempPickerMarker);
-        state.tempPickerMarker = null;
-    }
-}
+  const modal = document.getElementById('incidentModal');
+  if (modal) modal.classList.add('hidden');
+  if (state.leafletMap) state.leafletMap.off('click');
+  document.getElementById('leafletMapContainer').style.cursor = '';
+  if (state.tempPickerMarker && state.leafletMap) {
+    state.leafletMap.removeLayer(state.tempPickerMarker);
+    state.tempPickerMarker = null;
+  }
+};
+
 window.enableMapPicker = function() {
-    document.getElementById('incidentModal').classList.add('hidden');
-    showToast('Click anywhere on the map to select the incident location.', 'info');
-    document.getElementById('leafletMapContainer').style.cursor = 'crosshair';
-    
-    state.leafletMap.once('click', function(e) {
-        document.getElementById('incLat').value = e.latlng.lat.toFixed(6);
-        document.getElementById('incLng').value = e.latlng.lng.toFixed(6);
-        document.getElementById('leafletMapContainer').style.cursor = '';
-        
-        updateTempMarkerFromInputs();
-        
-        showToast('Location selected successfully.', 'success');
-        document.getElementById('incidentModal').classList.remove('hidden');
-    });
-}
+  document.getElementById('incidentModal').classList.add('hidden');
+  showToast('Click anywhere on the map to pinpoint incident coordinates.', 'info');
+  document.getElementById('leafletMapContainer').style.cursor = 'crosshair';
 
-window.updateTempMarkerFromInputs = function() {
-    const lat = parseFloat(document.getElementById('incLat').value);
-    const lng = parseFloat(document.getElementById('incLng').value);
-    
-    if (isNaN(lat) || isNaN(lng)) return;
-    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
-    
-    if (state.tempPickerMarker) {
-        state.tempPickerMarker.setLatLng([lat, lng]);
-    } else {
-        const tempIcon = L.divIcon({
-            className: 'custom-div-icon',
-            html: `<div style="background-color: transparent; width: 20px; height: 20px; border: 3px dashed #38bdf8; border-radius: 50%; box-shadow: 0 0 10px #38bdf8;"></div>`,
-            iconSize: [20, 20],
-            iconAnchor: [10, 10]
-        });
-        state.tempPickerMarker = L.marker([lat, lng], { icon: tempIcon }).addTo(state.leafletMap);
-    }
-    state.leafletMap.flyTo([lat, lng], 14, { animate: true, duration: 0.5 });
-}
+  state.leafletMap.once('click', function(e) {
+    document.getElementById('incLat').value = e.latlng.lat.toFixed(6);
+    document.getElementById('incLng').value = e.latlng.lng.toFixed(6);
+    document.getElementById('leafletMapContainer').style.cursor = '';
+    document.getElementById('incidentModal').classList.remove('hidden');
+    showToast('Geospatial location captured.', 'success');
+  });
+};
+
 window.submitIncident = function() {
-    const name = document.getElementById('incName').value.trim();
-    const sector = document.getElementById('incSector').value;
-    const lat = parseFloat(document.getElementById('incLat').value);
-    const lng = parseFloat(document.getElementById('incLng').value);
-    
-    if (!name) {
-        showToast('Please enter an incident name.', 'warning');
-        return;
-    }
-    if (isNaN(lat) || lat < -90 || lat > 90 || isNaN(lng) || lng < -180 || lng > 180) {
-        showToast('Invalid coordinates. Enter a latitude between -90 and 90 and a longitude between -180 and 180.', 'danger');
-        return;
-    }
-    
-    const newAsset = {
-        id: 'inc-' + Date.now(),
-        name: name,
-        sector: sector,
-        lat: lat,
-        lng: lng,
-        status: 'disrupted',
-        criticality: 4,
-        backup_cap_hours: 0,
-        backup_hours_left: 0,
-        repair_time_hrs: 6,
-        repair_cost: 50,
-        capacity: 'User Reported Incident',
-        downstream_benefit: 'None'
-    };
-    
-    if(!state.customAssets) state.customAssets = [];
-    state.customAssets.push(newAsset);
-    
-    if (state.tempPickerMarker) {
-        state.leafletMap.removeLayer(state.tempPickerMarker);
-        state.tempPickerMarker = null;
-    }
+  const name = document.getElementById('incName').value.trim();
+  const sector = document.getElementById('incSector').value;
+  const lat = parseFloat(document.getElementById('incLat').value);
+  const lng = parseFloat(document.getElementById('incLng').value);
 
-    closeIncidentModal();
-    
-    // Switch to Custom Search Area mode centered on incident
-    const optCustom = document.getElementById('optCustomRegion');
-    if (optCustom) {
-        optCustom.classList.remove('hidden');
-    }
-    document.getElementById('regionSelector').value = 'custom';
-    state.searchCenter = [lat, lng];
-    selectRegion('custom');
+  if (!name || isNaN(lat) || isNaN(lng)) {
+    showToast('Please provide an incident name and valid coordinates.', 'warning');
+    return;
+  }
 
-    // Geographic Damage Assessment
-    let damageCount = 0;
-    const radius = sector === 'WTR' ? 0.035 : 0.02; // Flood incidents have wider radius
-    
-    state.assets.forEach(a => {
-        if (a.id === newAsset.id) return;
-        const dist = Math.sqrt(Math.pow(a.lat - lat, 2) + Math.pow(a.lng - lng, 2));
-        
-        if (dist <= radius) {
-            if (sector === 'WTR' || a.sector === sector) {
-                state.manualFaultIds.add(a.id);
-                damageCount++;
-            }
-        }
-    });
+  const newIncident = {
+    id: `inc-${Date.now().toString().slice(-4)}`,
+    name: `[INCIDENT] ${name}`,
+    sector: sector,
+    lat: lat,
+    lng: lng,
+    region: state.activeRegion,
+    status: 'disrupted',
+    operational_capacity: 0.0,
+    criticality: 4,
+    backup_cap_hours: 0,
+    backup_hours_left: 0,
+    repair_time_hrs: 4,
+    repair_cost: 50,
+    capacity: 'Emergency Reported Incident',
+    downstream_benefit: 'Civilian Safety Zone',
+    failure_reason: 'Citizen / Field Unit Incident Report'
+  };
 
-    if (window.runLocalSimulation) {
-        runLocalSimulation();
-    }
-    
-    if (damageCount > 0) {
-        showToast(`Incident recorded. ${damageCount} nearby infrastructure assets sustained direct geographic damage.`, 'warning');
-    } else {
-        showToast('Incident created and saved to the GIS map successfully.', 'success');
-    }
-}
-window.exportSimulationReportCSV = function() {
-    showToast('Generating simulation report...', 'info');
-    setTimeout(() => {
-        const content = "ID,Name,Status,Sector,Criticality\n" + state.assets.map(a => `${a.id},"${a.name}",${a.status},${a.sector},${a.criticality}`).join("\n");
-        const blob = new Blob([content], { type: 'text/csv' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'digitwin_incident_report.csv';
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast('Simulation report exported successfully.', 'success');
-    }, 800);
-}
+  state.assets.push(newIncident);
+  state.manualFaultIds.add(newIncident.id);
+  closeIncidentModal();
+  fetchSimulationState();
+  showToast(`Reported incident '${name}' plotted to digital twin map.`, 'danger');
+};
