@@ -180,6 +180,23 @@ document.addEventListener('DOMContentLoaded', () => {
   if (window.lucide) lucide.createIcons();
   setTimeout(updateResourcePlanner, 400);
 
+  // Bind live feedback for manual incident coordinates input
+  ['incLat', 'incLng'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => {
+        const lat = parseFloat(document.getElementById('incLat')?.value);
+        const lng = parseFloat(document.getElementById('incLng')?.value);
+        if (!isNaN(lat) && !isNaN(lng)) {
+          updateIncidentLocationBadge(lat, lng);
+          if (state.tempPickerMarker && state.leafletMap) {
+            state.tempPickerMarker.setLatLng([lat, lng]);
+          }
+        }
+      });
+    }
+  });
+
   // Dismiss intro splash smoothly
   const splash = document.getElementById('introSplash');
   if (splash) {
@@ -193,6 +210,13 @@ document.addEventListener('DOMContentLoaded', () => {
 function cloneInitialState() {
   state.assets = JSON.parse(JSON.stringify(INITIAL_ASSETS));
   state.edges = JSON.parse(JSON.stringify(INITIAL_EDGES));
+  if (state.customIncidents && state.customIncidents.length > 0) {
+    state.customIncidents.forEach(inc => {
+      if (!state.assets.some(a => a.id === inc.id)) {
+        state.assets.push(JSON.parse(JSON.stringify(inc)));
+      }
+    });
+  }
 }
 
 window.activeSectorLayers = { 'PWR': true, 'WTR': true, 'MED': true, 'TEL': true, 'TRN': true };
@@ -307,12 +331,15 @@ function initLeafletMap() {
 
   state.leafletMap = L.map('leafletMapContainer', {
     zoomControl: false,
-    attributionControl: false
+    attributionControl: false,
+    maxZoom: 19,
+    minZoom: 9
   }).setView([16.535, 81.515], 13);
 
   L.control.zoom({ position: 'bottomright' }).addTo(state.leafletMap);
 
   setBasemapStyle('dark');
+  initTownLabels();
   renderMapMarkers();
   setTimeout(fitMapToAssets, 250);
 
@@ -323,16 +350,85 @@ function initLeafletMap() {
   });
 }
 
+function initTownLabels() {
+  if (!state.leafletMap) return;
+  const towns = [
+    { name: 'Bhimavaram Municipal Area (HQ)', lat: 16.543, lng: 81.524, isHq: true },
+    { name: 'Palakollu Coastal Urban Zone', lat: 16.527, lng: 81.730, isHq: false },
+    { name: 'Undi Agricultural Basin', lat: 16.587, lng: 81.458, isHq: false },
+    { name: 'Narasapuram Estuary Corridor', lat: 16.435, lng: 81.701, isHq: false }
+  ];
+
+  state.townLabelGroup = L.layerGroup();
+  towns.forEach(t => {
+    const icon = L.divIcon({
+      className: 'town-label-badge',
+      html: `<div style="background: rgba(15,23,42,0.88); border: 1px solid rgba(6,182,212,0.5); border-radius: 6px; padding: 2.5px 8px; font-family: monospace; font-size: 10px; font-weight: bold; color: #38bdf8; white-space: nowrap; box-shadow: 0 2px 10px rgba(0,0,0,0.7); pointer-events: none;">
+               ${t.isHq ? '🏛️ ' : '📍 '}${t.name}
+             </div>`,
+      iconSize: [160, 22],
+      iconAnchor: [80, 11]
+    });
+    L.marker([t.lat, t.lng], { icon: icon, interactive: false }).addTo(state.townLabelGroup);
+  });
+  state.townLabelGroup.addTo(state.leafletMap);
+}
+
 window.setBasemapStyle = function(styleType) {
   if (!state.leafletMap) return;
-  if (state.baseTileGroup) state.leafletMap.removeLayer(state.baseTileGroup);
+  if (state.baseTileGroup) {
+    state.leafletMap.removeLayer(state.baseTileGroup);
+    state.baseTileGroup = null;
+  }
+
+  // Update button active states in UI
+  ['dark', 'streets', 'satellite', 'topo'].forEach(t => {
+    const btn = document.getElementById(`btnBase${t.charAt(0).toUpperCase() + t.slice(1)}`);
+    if (btn) {
+      if (t === styleType) {
+        btn.className = 'px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800 hover:bg-cyan-900 transition font-bold shadow-sm';
+      } else {
+        btn.className = 'px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 hover:bg-slate-800 transition';
+      }
+    }
+  });
 
   if (styleType === 'dark') {
-    state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(state.leafletMap);
+    // High-contrast tactical dark basemap WITH full town, road, and street name labels!
+    const darkBase = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: 'Esri, HERE, Garmin, OpenStreetMap'
+    });
+    const darkRef = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      pane: 'tilePane'
+    });
+    state.baseTileGroup = L.layerGroup([darkBase, darkRef]).addTo(state.leafletMap);
+  } else if (styleType === 'streets') {
+    // OpenStreetMap Standard: Complete local street names, colonies, bridges, canals, and highways
+    state.baseTileGroup = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(state.leafletMap);
   } else if (styleType === 'satellite') {
-    state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(state.leafletMap);
+    // Satellite imagery with full roads, town boundaries, and place labels
+    const satBase = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: 'Esri, Maxar, Earthstar Geographics'
+    });
+    const satPlaces = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19
+    });
+    const satRoads = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19
+    });
+    state.baseTileGroup = L.layerGroup([satBase, satPlaces, satRoads]).addTo(state.leafletMap);
   } else {
-    state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }).addTo(state.leafletMap);
+    // Topographic with terrain contours, waterways, and settlement names
+    state.baseTileGroup = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: 'Esri, USGS, FAO'
+    }).addTo(state.leafletMap);
   }
 };
 
@@ -519,6 +615,13 @@ async function fetchSimulationState() {
         const data = await res.json();
         state.assets = data.assets;
         state.edges = data.edges;
+        if (state.customIncidents && state.customIncidents.length > 0) {
+          state.customIncidents.forEach(inc => {
+            if (!state.assets.some(a => a.id === inc.id)) {
+              state.assets.push(JSON.parse(JSON.stringify(inc)));
+            }
+          });
+        }
         if (descEl) descEl.textContent = `Active Hazard: ${data.scenario_name}. Cascade status at T+${data.sim_time_hour}h.`;
         updateTopMetrics(data);
         renderMapMarkers();
@@ -1838,23 +1941,70 @@ if (navSidebar) {
 }
 
 // ============================================================================
-// GEOSPATIAL INCIDENT REPORTING MODAL
+// GEOSPATIAL INCIDENT REPORTING MODAL & INTERACTIVE LOCATION PICKER
 // ============================================================================
+function updateIncidentLocationBadge(lat, lng) {
+  const badge = document.getElementById('incLocationBadge');
+  const textEl = document.getElementById('incLocationText');
+  const tagEl = document.getElementById('incRegionTag');
+  if (!badge) return;
+
+  if (isNaN(lat) || isNaN(lng)) {
+    if (textEl) textEl.textContent = 'No location selected';
+    if (tagEl) tagEl.textContent = 'Pending';
+    return;
+  }
+
+  let locality = 'Central AP Grid';
+  let badgeColor = 'text-cyan-400 border-cyan-800 bg-cyan-950';
+
+  if (lat >= 16.51 && lat <= 16.57 && lng >= 81.48 && lng <= 81.56) {
+    locality = 'Bhimavaram Area';
+    badgeColor = 'text-cyan-400 border-cyan-800 bg-cyan-950';
+  } else if (lat >= 16.50 && lat <= 16.56 && lng >= 81.70 && lng <= 81.76) {
+    locality = 'Palakollu Coastal';
+    badgeColor = 'text-emerald-400 border-emerald-800 bg-emerald-950';
+  }
+
+  if (textEl) textEl.textContent = `Lat: ${lat.toFixed(5)}, Lng: ${lng.toFixed(5)}`;
+  if (tagEl) {
+    tagEl.textContent = locality;
+    tagEl.className = `text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border ${badgeColor}`;
+  }
+}
+
 window.openIncidentModal = function() {
   const modal = document.getElementById('incidentModal');
   if (modal) modal.classList.remove('hidden');
-  if (!document.getElementById('incLat').value && state.leafletMap) {
-    const center = state.leafletMap.getCenter();
-    document.getElementById('incLat').value = center.lat.toFixed(6);
-    document.getElementById('incLng').value = center.lng.toFixed(6);
+
+  const latInput = document.getElementById('incLat');
+  const lngInput = document.getElementById('incLng');
+  if (latInput && lngInput) {
+    if (!latInput.value && state.leafletMap) {
+      const center = state.leafletMap.getCenter();
+      latInput.value = center.lat.toFixed(6);
+      lngInput.value = center.lng.toFixed(6);
+    }
+    const curLat = parseFloat(latInput.value);
+    const curLng = parseFloat(lngInput.value);
+    if (!isNaN(curLat) && !isNaN(curLng)) {
+      updateIncidentLocationBadge(curLat, curLng);
+    }
   }
 };
 
 window.closeIncidentModal = function() {
   const modal = document.getElementById('incidentModal');
   if (modal) modal.classList.add('hidden');
+  cancelMapPicker();
+};
+
+window.cancelMapPicker = function() {
+  const banner = document.getElementById('mapPickerBanner');
+  if (banner) banner.classList.add('hidden');
+  const mapContainer = document.getElementById('leafletMapContainer');
+  if (mapContainer) mapContainer.style.cursor = '';
   if (state.leafletMap) state.leafletMap.off('click');
-  document.getElementById('leafletMapContainer').style.cursor = '';
   if (state.tempPickerMarker && state.leafletMap) {
     state.leafletMap.removeLayer(state.tempPickerMarker);
     state.tempPickerMarker = null;
@@ -1862,37 +2012,114 @@ window.closeIncidentModal = function() {
 };
 
 window.enableMapPicker = function() {
-  document.getElementById('incidentModal').classList.add('hidden');
-  showToast('Click anywhere on the map to pinpoint incident coordinates.', 'info');
-  document.getElementById('leafletMapContainer').style.cursor = 'crosshair';
+  // Ensure user is on GIS Map view
+  switchTab('map');
 
-  state.leafletMap.once('click', function(e) {
-    document.getElementById('incLat').value = e.latlng.lat.toFixed(6);
-    document.getElementById('incLng').value = e.latlng.lng.toFixed(6);
-    document.getElementById('leafletMapContainer').style.cursor = '';
-    document.getElementById('incidentModal').classList.remove('hidden');
-    showToast('Geospatial location captured.', 'success');
-  });
+  const modal = document.getElementById('incidentModal');
+  if (modal) modal.classList.add('hidden');
+
+  // Prominent interactive banner over map
+  let banner = document.getElementById('mapPickerBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'mapPickerBanner';
+    banner.className = 'absolute top-16 left-1/2 transform -translate-x-1/2 z-[1500] bg-cyan-950/95 border-2 border-cyan-400 text-cyan-200 px-5 py-2.5 rounded-full shadow-[0_0_25px_rgba(6,182,212,0.8)] flex items-center gap-3 text-xs font-bold pointer-events-auto backdrop-blur-md transition-all';
+    banner.innerHTML = `
+      <span class="w-3 h-3 rounded-full bg-cyan-400 animate-ping"></span>
+      <span>Click anywhere on the map to pinpoint incident coordinates</span>
+      <button onclick="cancelAndReopenModal()" class="ml-2 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] uppercase font-bold border border-slate-700 transition">Cancel</button>
+    `;
+    const mapContainer = document.getElementById('view-map');
+    if (mapContainer) mapContainer.appendChild(banner);
+  } else {
+    banner.classList.remove('hidden');
+  }
+
+  const mapContainer = document.getElementById('leafletMapContainer');
+  if (mapContainer) mapContainer.style.cursor = 'crosshair';
+
+  showToast('Targeting Mode: Click any point on the map to set coordinates.', 'info', 3500);
+
+  if (state.leafletMap) {
+    state.leafletMap.off('click');
+    state.leafletMap.once('click', function(e) {
+      const lat = parseFloat(e.latlng.lat.toFixed(6));
+      const lng = parseFloat(e.latlng.lng.toFixed(6));
+
+      const latInput = document.getElementById('incLat');
+      const lngInput = document.getElementById('incLng');
+      if (latInput) latInput.value = lat;
+      if (lngInput) lngInput.value = lng;
+
+      updateIncidentLocationBadge(lat, lng);
+
+      // Place or update glowing target pin
+      if (state.tempPickerMarker) {
+        state.tempPickerMarker.setLatLng([lat, lng]);
+      } else {
+        const pinIcon = L.divIcon({
+          className: 'custom-picker-pin',
+          html: `<div style="position: relative; display: flex; align-items: center; justify-content: center; width: 34px; height: 34px;">
+                   <div style="position: absolute; width: 34px; height: 34px; border-radius: 50%; background: rgba(6,182,212,0.45); animation: ping 1.5s cubic-bezier(0,0,0.2,1) infinite;"></div>
+                   <div style="width: 22px; height: 22px; border-radius: 50%; background: #06b6d4; border: 2.5px solid #ffffff; box-shadow: 0 0 15px #06b6d4; display: flex; align-items: center; justify-content: center; font-size: 11px;">📍</div>
+                 </div>`,
+          iconSize: [34, 34],
+          iconAnchor: [17, 17]
+        });
+        state.tempPickerMarker = L.marker([lat, lng], { icon: pinIcon, zIndexOffset: 2000 }).addTo(state.leafletMap);
+      }
+
+      if (mapContainer) mapContainer.style.cursor = '';
+      if (banner) banner.classList.add('hidden');
+      if (modal) modal.classList.remove('hidden');
+
+      showToast(`Location captured: [${lat.toFixed(4)}, ${lng.toFixed(4)}]`, 'success', 2500);
+    });
+  }
+};
+
+window.cancelAndReopenModal = function() {
+  cancelMapPicker();
+  const modal = document.getElementById('incidentModal');
+  if (modal) modal.classList.remove('hidden');
 };
 
 window.submitIncident = function() {
-  const name = document.getElementById('incName').value.trim();
-  const sector = document.getElementById('incSector').value;
-  const lat = parseFloat(document.getElementById('incLat').value);
-  const lng = parseFloat(document.getElementById('incLng').value);
+  const nameInput = document.getElementById('incName');
+  const sectorInput = document.getElementById('incSector');
+  const latInput = document.getElementById('incLat');
+  const lngInput = document.getElementById('incLng');
 
-  if (!name || isNaN(lat) || isNaN(lng)) {
-    showToast('Please provide an incident name and valid coordinates.', 'warning');
+  const name = nameInput ? nameInput.value.trim() : '';
+  const sector = sectorInput ? sectorInput.value : 'PWR';
+  const lat = parseFloat(latInput ? latInput.value : '');
+  const lng = parseFloat(lngInput ? lngInput.value : '');
+
+  if (!name) {
+    showToast('Please enter an incident name or asset identifier.', 'warning');
+    if (nameInput) nameInput.focus();
     return;
+  }
+  if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    showToast('Invalid coordinates. Please enter valid latitude and longitude.', 'danger');
+    return;
+  }
+
+  // Detect region automatically from coordinates
+  let incidentRegion = state.activeRegion;
+  if (lat >= 16.50 && lat <= 16.56 && lng >= 81.70 && lng <= 81.76) {
+    incidentRegion = 'palakollu';
+  } else if (lat >= 16.51 && lat <= 16.57 && lng >= 81.48 && lng <= 81.56) {
+    incidentRegion = 'bhimavaram';
   }
 
   const newIncident = {
     id: `inc-${Date.now().toString().slice(-4)}`,
-    name: `[INCIDENT] ${name}`,
+    name: name.startsWith('[INCIDENT]') ? name : `[INCIDENT] ${name}`,
     sector: sector,
     lat: lat,
     lng: lng,
-    region: state.activeRegion,
+    region: incidentRegion,
     status: 'disrupted',
     operational_capacity: 0.0,
     criticality: 4,
@@ -1900,16 +2127,52 @@ window.submitIncident = function() {
     backup_hours_left: 0,
     repair_time_hrs: 4,
     repair_cost: 50,
-    capacity: 'Emergency Reported Incident',
-    downstream_benefit: 'Civilian Safety Zone',
-    failure_reason: 'Citizen / Field Unit Incident Report'
+    capacity: 'Emergency Field Incident',
+    downstream_benefit: 'Civilian Protection Zone',
+    failure_reason: 'Field Operator Incident Report'
   };
 
-  state.assets.push(newIncident);
+  // If incident belongs to a different region than current, switch region automatically
+  if (incidentRegion !== state.activeRegion && incidentRegion !== 'empty') {
+    state.activeRegion = incidentRegion;
+    const regSel = document.getElementById('regionSelector');
+    if (regSel) regSel.value = incidentRegion;
+  }
+
+  if (!state.customIncidents) state.customIncidents = [];
+  state.customIncidents.push(newIncident);
   state.manualFaultIds.add(newIncident.id);
-  closeIncidentModal();
+
+  if (!state.assets.some(a => a.id === newIncident.id)) {
+    state.assets.push(newIncident);
+  }
+
+  // Clean up temporary targeting pin
+  if (state.tempPickerMarker && state.leafletMap) {
+    state.leafletMap.removeLayer(state.tempPickerMarker);
+    state.tempPickerMarker = null;
+  }
+
+  if (nameInput) nameInput.value = '';
+
+  const modal = document.getElementById('incidentModal');
+  if (modal) modal.classList.add('hidden');
+  cancelMapPicker();
+
+  switchTab('map');
   fetchSimulationState();
-  showToast(`Reported incident '${name}' plotted to digital twin map.`, 'danger');
+
+  // Smoothly fly to the newly plotted incident and inspect it!
+  if (state.leafletMap) {
+    state.leafletMap.flyTo([lat, lng], 15, { animate: true, duration: 0.8 });
+    setTimeout(() => {
+      const marker = state.mapMarkers[newIncident.id];
+      if (marker) marker.openPopup();
+      selectAndInspectAsset(newIncident.id);
+    }, 900);
+  }
+
+  showToast(`Incident '${name}' reported and mapped successfully.`, 'danger', 4000);
 };
 
 // ============================================================================
