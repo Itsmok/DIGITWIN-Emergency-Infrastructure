@@ -5,11 +5,12 @@ and multi-strategy comparative decision-support.
 """
 
 from typing import Optional
-from fastapi import APIRouter, Query
-from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.core.security import get_client_ip, resolve_principal
+from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
 from app.schemas import OptimizationResponse
 from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
-from app.core.optimizer import RecoveryOptimizer
+from app.core.optimizer import RecoveryOptimizer, VALID_STRATEGIES
 
 router = APIRouter(prefix="/optimizer", tags=["Optimizer"])
 
@@ -59,6 +60,7 @@ def _build_optimizer_for_query(
 
 @router.post("/solve", response_model=OptimizationResponse)
 def solve_recovery_plan(
+    request: Request,
     scenario_id: str = Query("flood", description="Active disaster scenario"),
     region: str = Query("bhimavaram", description="Geographical district/region"),
     strategy: str = Query("bottleneck_cascade", description="Optimization strategy: bottleneck_cascade, life_safety, rapid_feasibility, balanced"),
@@ -74,11 +76,17 @@ def solve_recovery_plan(
     max_shift_hours: int = Query(24, ge=1, le=72, description="Operational recovery window in hours"),
     fault_ids: Optional[str] = Query(None, description="Comma-separated manual fault asset IDs"),
     repaired_ids: Optional[str] = Query(None, description="Comma-separated repaired asset IDs"),
+    principal: dict = Depends(resolve_principal),
 ):
     """
     Computes an optimal recovery action queue using Google OR-Tools MIP solver
     (or transparent heuristic fallback) under multi-resource and shift constraints.
     """
+    if strategy not in VALID_STRATEGIES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid optimization strategy '{strategy}'. Supported: {', '.join(sorted(VALID_STRATEGIES))}",
+        )
     optimizer = _build_optimizer_for_query(
         scenario_id, region, time_hour, cyclone_severity, surge_radius_km, fault_ids, repaired_ids
     )
@@ -91,7 +99,18 @@ def solve_recovery_plan(
         "generators": generators,
         "max_shift_hours": max_shift_hours,
     }
-    return optimizer.solve_recovery_plan(resources=resources_dict, strategy=strategy)
+    plan = optimizer.solve_recovery_plan(resources=resources_dict, strategy=strategy)
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="OPTIMIZER_SOLVE",
+        resource_type="optimizer",
+        resource_id=f"{region}:{scenario_id}:{strategy}",
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=f"feasible={plan['feasible_actions_count']} blocked={plan['blocked_actions_count']} solver={plan['solver_engine'][:40]}",
+    )
+    return plan
 
 
 @router.post("/compare")
@@ -110,6 +129,7 @@ def compare_recovery_strategies(
     max_shift_hours: int = Query(24, ge=1, le=72),
     fault_ids: Optional[str] = Query(None),
     repaired_ids: Optional[str] = Query(None),
+    principal: dict = Depends(resolve_principal),
 ):
     """Compares expected restoration metrics across all 4 recovery strategies."""
     optimizer = _build_optimizer_for_query(

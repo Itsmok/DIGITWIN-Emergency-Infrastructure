@@ -194,7 +194,7 @@ class CascadeSimulationEngine:
 
                 if disrupted_util:
                     pred_names = [self.graph.nodes[p].get("name", p) for p in disrupted_util]
-                    chain = list(set(
+                    chain = sorted(set(
                         disrupted_util +
                         [c for p in disrupted_util for c in self.graph.nodes[p].get("dependency_chain", [])]
                     ))
@@ -258,16 +258,21 @@ class CascadeSimulationEngine:
 
         compute_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
-        # 4. Continuous Weighted Resilience Calculation
-        total_weight = sum(self.graph.nodes[n].get("criticality", 3) for n in self.graph.nodes)
+        # 4. Clamp capacity bounds [0.0, 100.0] & compute Continuous Weighted Resilience
+        for n in self.graph.nodes:
+            raw_cap = float(self.graph.nodes[n].get("operational_capacity", 100.0))
+            self.graph.nodes[n]["operational_capacity"] = max(0.0, min(100.0, raw_cap))
+            self.graph.nodes[n]["backup_hours_left"] = max(0, int(self.graph.nodes[n].get("backup_hours_left", 0)))
+
+        total_weight = sum(max(1, int(self.graph.nodes[n].get("criticality", 3))) for n in self.graph.nodes)
         if total_weight == 0:
             resilience = 0.0
         else:
             weighted_health = sum(
-                self.graph.nodes[n].get("criticality", 3) * (self.graph.nodes[n].get("operational_capacity", 100.0) / 100.0)
+                max(1, int(self.graph.nodes[n].get("criticality", 3))) * (self.graph.nodes[n]["operational_capacity"] / 100.0)
                 for n in self.graph.nodes
             )
-            resilience = round((weighted_health / total_weight) * 100, 1)
+            resilience = round(max(0.0, min(100.0, (weighted_health / total_weight) * 100.0)), 1)
 
         operational_cnt = sum(1 for n in self.graph.nodes if self.graph.nodes[n]["status"] == "operational")
         at_risk_cnt = sum(1 for n in self.graph.nodes if self.graph.nodes[n]["status"] in ("at_risk", "degraded"))
@@ -301,3 +306,35 @@ class CascadeSimulationEngine:
             return list(nx.ancestors(self.graph, asset_id))
         except Exception:
             return []
+
+    def validate_graph_integrity(self) -> Dict[str, Any]:
+        """Verifies DAG properties, coordinate bounds, region isolation, and edge validity."""
+        cycles = list(nx.simple_cycles(self.graph))
+        self_loops = list(nx.selfloop_edges(self.graph))
+        isolated = [n for n in self.graph.nodes if self.graph.degree(n) == 0]
+        invalid_coords = []
+        cross_region_edges = []
+
+        for n, data in self.graph.nodes(data=True):
+            lat = data.get("lat")
+            lng = data.get("lng")
+            if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)) or not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
+                invalid_coords.append(n)
+
+        for u, v in self.graph.edges():
+            ru = self.graph.nodes[u].get("region")
+            rv = self.graph.nodes[v].get("region")
+            if ru and rv and ru != rv:
+                cross_region_edges.append((u, v))
+
+        return {
+            "is_dag": nx.is_directed_acyclic_graph(self.graph),
+            "cycle_count": len(cycles),
+            "cycles": cycles[:10],
+            "self_loops": self_loops,
+            "node_count": self.graph.number_of_nodes(),
+            "edge_count": self.graph.number_of_edges(),
+            "isolated_nodes": isolated,
+            "invalid_coordinate_ids": invalid_coords,
+            "cross_region_edges": cross_region_edges,
+        }

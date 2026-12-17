@@ -17,27 +17,36 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import settings
-from app.database import init_db, db_seed_if_empty
+from app.database import init_db, db_seed_if_empty, db_bootstrap_env_users, db_get_health_diagnostics
 from app.seed_data import SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS
 from app.core.optimizer import ORTOOLS_AVAILABLE
-from app.routers import assets, simulation, optimizer, export
+from app.core.security import SecurityHeadersMiddleware, RateLimitMiddleware, hash_password
+from app.routers import assets, simulation, optimizer, export, auth, gis
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("digitwin")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initializes the database schema and seeds municipal demonstration data on boot."""
+    """Initializes the database schema, seeds demonstration data, and loads optional env RBAC accounts on boot."""
     try:
         init_db()
         db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
-        logger.info("DIGITWIN Engine initialized: Database and demonstration assets ready.")
+        bootstrapped = db_bootstrap_env_users(hash_password)
+        if not settings.HAS_CONFIGURED_SECRET:
+            logger.warning("DIGITWIN_SECRET_KEY not set in environment; generated ephemeral runtime signing secret.")
+        logger.info(
+            "DIGITWIN Engine initialized (auth_mode=%s, ortools=%s, env_users=%d).",
+            settings.AUTH_MODE,
+            ORTOOLS_AVAILABLE,
+            bootstrapped,
+        )
     except Exception as e:
         logger.warning("Database initialization warning: %s", e)
     yield
@@ -46,36 +55,60 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="DIGITWIN: Emergency Infrastructure Decision Platform",
     description="Multi-Sector Infrastructure Digital Twin, Topological Cascade Simulator & Recovery Dispatch Solver",
-    version="1.0.0",
+    version=settings.VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan
 )
 
-# CORS Middleware configuration
+# Defensive security & CORS middlewares
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware, max_requests_per_minute=settings.RATE_LIMIT_RPM)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """Prevents unhandled internal exceptions from leaking stack traces to external API callers."""
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal platform error. Incident logged for operator diagnostics."},
+    )
+
+
 # Mount API Routers
+app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
 app.include_router(assets.router, prefix=settings.API_V1_PREFIX)
 app.include_router(simulation.router, prefix=settings.API_V1_PREFIX)
 app.include_router(optimizer.router, prefix=settings.API_V1_PREFIX)
 app.include_router(export.router, prefix=settings.API_V1_PREFIX)
+app.include_router(gis.router, prefix=settings.API_V1_PREFIX)
 
 @app.get("/api/health", tags=["Health"])
 def health_check():
-    """System health check endpoint for monitoring and uptime probes."""
+    """System health check endpoint for monitoring, uptime probes, and pilot telemetry."""
+    db_diag = {}
+    try:
+        db_diag = db_get_health_diagnostics()
+    except Exception as exc:
+        logger.warning("Health diagnostic query failed: %s", exc)
+        db_diag = {"database_backend": "sqlite3", "status": "degraded"}
+
     return {
         "status": "healthy",
         "service": "DIGITWIN Emergency Infrastructure Engine",
         "version": settings.VERSION,
         "mode": "FastAPI Microservice",
+        "auth_mode": settings.AUTH_MODE,
         "ortools_available": ORTOOLS_AVAILABLE,
+        "database": db_diag,
     }
 
 # Static file serving: Check if static/ exists, otherwise serve root

@@ -275,3 +275,223 @@ def test_export_html_and_csv_sanitization():
     assert "/vendor/tailwind.min.js" in res_html.text
     assert "experimental decision-support prototype" in res_html.text.lower()
 
+
+def test_topology_integrity_and_cycle_safety():
+    """Verifies seeded DAG topology per region and safe termination if a cycle exists."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+    for reg in ("bhimavaram", "palakollu"):
+        res = client.get(f"/api/v1/simulation/validate-topology?region={reg}")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["is_dag"] is True
+        assert body["cycle_count"] == 0
+        assert body["isolated_nodes"] == []
+        assert body["invalid_coordinate_ids"] == []
+        assert body["cross_region_edges"] == []
+
+    cyclic_assets = [
+        {"id": "c-1", "name": "Node 1", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "test", "criticality": 4, "backup_cap_hours": 0},
+        {"id": "c-2", "name": "Node 2", "sector": "WTR", "lat": 16.51, "lng": 81.51, "region": "test", "criticality": 3, "backup_cap_hours": 0},
+    ]
+    cyclic_edges = [
+        {"from_asset_id": "c-1", "to_asset_id": "c-2", "dependency_type": "primary_feed", "weight": 1.0},
+        {"from_asset_id": "c-2", "to_asset_id": "c-1", "dependency_type": "primary_feed", "weight": 1.0},
+    ]
+    engine = CascadeSimulationEngine(cyclic_assets, cyclic_edges)
+    integrity = engine.validate_graph_integrity()
+    assert integrity["is_dag"] is False
+    out = engine.run_simulation(["c-1"], time_hour=0)
+    assert out["disrupted_count"] == 2
+    assert 0.0 <= out["resilience_score"] <= 100.0
+
+
+def test_simulation_determinism_and_independent_resilience_math():
+    """Validates reproducible outputs and cross-checks resilience formula independently."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+    payload = {"scenario_id": "cyclone", "region": "bhimavaram", "time_hour": 3, "cyclone_severity": "cat4", "surge_radius_km": 12}
+    r1 = client.post("/api/v1/simulation/run", json=payload).json()
+    r2 = client.post("/api/v1/simulation/run", json=payload).json()
+    assert r1["resilience_score"] == r2["resilience_score"]
+    assert [(a["id"], a["status"], a["operational_capacity"]) for a in r1["assets"]] == [
+        (a["id"], a["status"], a["operational_capacity"]) for a in r2["assets"]
+    ]
+
+    total_w = sum(a["criticality"] for a in r1["assets"])
+    weighted_h = sum(a["criticality"] * (a["operational_capacity"] / 100.0) for a in r1["assets"])
+    expected_res = round((weighted_h / total_w) * 100.0, 1)
+    assert r1["resilience_score"] == expected_res
+
+
+def test_invalid_inputs_and_infeasible_optimizer():
+    """Verifies validation errors on bad strategy/coords/time and 0-resource optimizer feasibility."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    bad_time = client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "time_hour": 99, "region": "bhimavaram"})
+    assert bad_time.status_code == 422
+
+    bad_strat = client.post("/api/v1/optimizer/solve?scenario_id=flood&region=bhimavaram&strategy=invalid_mode")
+    assert bad_strat.status_code == 422
+
+    zero_teams = client.post("/api/v1/optimizer/solve?scenario_id=flood&region=bhimavaram&teams=0")
+    assert zero_teams.status_code == 200
+    body = zero_teams.json()
+    assert body["feasible_actions_count"] == 0
+    assert body["allocated_resources"]["teams"] == 0
+
+
+def test_multi_session_isolation_custom_incidents():
+    """Verifies session A custom field incidents do not leak into session B requests."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+    res_a = client.post("/api/v1/simulation/run", json={
+        "scenario_id": "normal",
+        "region": "bhimavaram",
+        "time_hour": 0,
+        "custom_incidents": [{
+            "id": "inc-sess-a",
+            "name": "[INCIDENT] Test Feeder",
+            "sector": "PWR",
+            "lat": 16.54,
+            "lng": 81.52,
+            "region": "bhimavaram",
+            "criticality": 4,
+            "backup_cap_hours": 0,
+            "repair_time_hrs": 4,
+            "repair_cost": 40,
+            "capacity": "Emergency",
+            "downstream_benefit": "Zone A",
+        }],
+        "manual_fault_ids": ["inc-sess-a"],
+    })
+    assert res_a.status_code == 200
+    assert any(a["id"] == "inc-sess-a" for a in res_a.json()["assets"])
+
+    res_b = client.post("/api/v1/simulation/run", json={"scenario_id": "normal", "region": "bhimavaram", "time_hour": 0})
+    assert res_b.status_code == 200
+    assert len(res_b.json()["assets"]) == 22
+    assert all(a["id"] != "inc-sess-a" for a in res_b.json()["assets"])
+
+
+def test_security_rbac_tokens_headers_and_audit_logs():
+    """Validates PBKDF2 auth, signed tokens, backend RBAC blocks, security headers, and audit logs."""
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from app.core.security import create_access_token, hash_password, verify_password
+    from app.database import db_upsert_user
+    from main import app
+
+    pwd_hash = hash_password("StrongGovtPass!2026")
+    assert verify_password("StrongGovtPass!2026", pwd_hash) is True
+    assert verify_password("WrongPass!", pwd_hash) is False
+    db_upsert_user("qa_admin", pwd_hash, "apsdma_admin", "QA APSDMA Admin", "all")
+
+    client = TestClient(app)
+    # 1. Security headers always set
+    h = client.get("/api/health")
+    assert h.headers["x-content-type-options"] == "nosniff"
+    assert h.headers["x-frame-options"] == "DENY"
+
+    # 2. Login issues valid token and logs audit event
+    login_res = client.post("/api/v1/auth/login", json={"username": "qa_admin", "password": "StrongGovtPass!2026"})
+    assert login_res.status_code == 200
+    admin_token = login_res.json()["access_token"]
+
+    # 3. Readonly analyst cannot inject fault, repair asset, import GIS, or read audit logs
+    ro_token = create_access_token("qa_reader", "readonly_analyst")
+    assert client.post("/api/v1/assets/pwr-4/fault", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 403
+    assert client.post("/api/v1/assets/pwr-4/repair", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 403
+    assert client.get("/api/v1/audit/logs", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 403
+
+    # 4. Tampered token rejected cleanly with 401
+    assert client.get("/api/v1/assets", headers={"Authorization": "Bearer forged.token.sig"}).status_code == 401
+
+    # 5. Strict mode enforces auth and disables demo tokens
+    old_mode = settings.AUTH_MODE
+    try:
+        settings.AUTH_MODE = "strict"
+        assert client.get("/api/v1/assets").status_code == 401
+        assert client.post("/api/v1/auth/demo-token", json={"role": "system_admin"}).status_code == 403
+        assert client.get("/api/v1/assets", headers={"Authorization": f"Bearer {ro_token}"}).status_code == 200
+        audit_res = client.get("/api/v1/audit/logs?limit=10", headers={"Authorization": f"Bearer {admin_token}"})
+        assert audit_res.status_code == 200
+        assert any(row["action"] == "LOGIN" for row in audit_res.json())
+    finally:
+        settings.AUTH_MODE = old_mode
+
+
+def test_ap_gis_ingestion_validation_and_provenance():
+    """Validates AP GeoJSON/CSV ingestion, CRS checks, duplicate rejection, and dataset isolation."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    bad_crs = client.post("/api/v1/gis/import/geojson", json={
+        "dataset_name": "Bad CRS Layer",
+        "source_department": "APTRANSCO",
+        "layer_type": "power_infrastructure",
+        "crs": "EPSG:32644",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "id": "x1", "properties": {"name": "Sub X", "sector": "PWR"}, "geometry": {"type": "Point", "coordinates": [81.5, 16.5]}}],
+        },
+    })
+    assert bad_crs.status_code == 422
+
+    bad_dup = client.post("/api/v1/gis/import/geojson", json={
+        "dataset_name": "Dup Features",
+        "source_department": "APDM",
+        "layer_type": "shelter_evacuation",
+        "crs": "EPSG:4326",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "id": "sh-1", "properties": {"name": "Shelter A", "sector": "ADMIN"}, "geometry": {"type": "Point", "coordinates": [81.51, 16.52]}},
+                {"type": "Feature", "id": "sh-1", "properties": {"name": "Shelter B", "sector": "ADMIN"}, "geometry": {"type": "Point", "coordinates": [81.53, 16.54]}},
+            ],
+        },
+    })
+    assert bad_dup.status_code == 422
+
+    valid_csv = client.post("/api/v1/gis/import/csv", json={
+        "dataset_name": "Palakollu Relief Shelters Demo",
+        "source_department": "APSDMA Pilot Staging",
+        "dataset_version": "2026.1",
+        "layer_type": "shelter_evacuation",
+        "crs": "EPSG:4326",
+        "csv_content": "feature_id,name,sector,lat,lng,district,mandal,criticality\nsh-pk-1,[TEMPLATE] Cyclone Shelter 1,ADMIN,16.5280,81.7300,West Godavari,Palakollu,4\n",
+    })
+    assert valid_csv.status_code == 201
+    ds_id = valid_csv.json()["dataset"]["id"]
+
+    features = client.get(f"/api/v1/gis/features?dataset_id={ds_id}")
+    assert features.status_code == 200
+    assert len(features.json()) == 1
+    assert features.json()[0]["mandal"] == "Palakollu"
+
+    # Ensure seeded asset counts remain uncontaminated by imported GIS reference layer
+    assert len(client.get("/api/v1/assets?region=bhimavaram").json()) == 22
+
+
+def test_csv_formula_neutralization_helper():
+    """Verifies spreadsheet formula injection prefixes are neutralized on export."""
+    from app.routers.export import _safe_csv_cell
+
+    assert _safe_csv_cell("=CMD|' /C calc'!A0").startswith("'=")
+    assert _safe_csv_cell("+1+1").startswith("'+")
+    assert _safe_csv_cell("-2+3").startswith("'-")
+    assert _safe_csv_cell("@SUM(A1:A2)").startswith("'@")
+    assert _safe_csv_cell("Normal Label") == "Normal Label"
+
+

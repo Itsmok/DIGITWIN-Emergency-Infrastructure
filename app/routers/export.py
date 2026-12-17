@@ -8,8 +8,9 @@ import io
 import csv
 import html
 from datetime import datetime, timezone
-from fastapi import APIRouter, Response, Query
-from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario
+from fastapi import APIRouter, Depends, Query, Request, Response
+from app.core.security import get_client_ip, resolve_principal
+from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
 from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
 from app.core.optimizer import RecoveryOptimizer
 
@@ -56,14 +57,26 @@ def _compute_export_bundle(scenario_id: str, region: str, time_hour: int, cyclon
 
 @router.get("/report/csv")
 def export_assets_csv(
+    request: Request,
     scenario_id: str = Query("flood", description="Disaster scenario ID"),
     region: str = Query("bhimavaram", description="Region name"),
     time_hour: int = Query(0, ge=0, le=24, description="Simulation hour"),
     cyclone_severity: str = Query("cat4", description="Cyclone intensity"),
     surge_radius_km: float = Query(12.0, ge=0.0, le=100.0, description="Storm surge radius (km)"),
+    principal: dict = Depends(resolve_principal),
 ):
     """Downloads comprehensive disaster assessment and prioritized recovery report as CSV."""
     scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="REPORT_EXPORT",
+        resource_type="csv",
+        resource_id=f"{region}:{scenario_id}",
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=f"CSV exported at T+{time_hour}h",
+    )
 
     output = io.StringIO()
     writer = csv.writer(output)
@@ -168,14 +181,26 @@ def export_assets_csv(
 
 @router.get("/report/html")
 def export_report_html(
+    request: Request,
     scenario_id: str = Query("flood", description="Disaster scenario ID"),
     region: str = Query("bhimavaram", description="Region name"),
     time_hour: int = Query(0, ge=0, le=24, description="Simulation hour"),
     cyclone_severity: str = Query("cat4", description="Cyclone intensity"),
     surge_radius_km: float = Query(12.0, ge=0.0, le=100.0, description="Storm surge radius (km)"),
+    principal: dict = Depends(resolve_principal),
 ):
     """Renders an executive print-ready HTML disaster assessment report (suitable for Print -> PDF)."""
     scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="REPORT_EXPORT",
+        resource_type="html",
+        resource_id=f"{region}:{scenario_id}",
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=f"Printable HTML report rendered at T+{time_hour}h",
+    )
     timestamp_str = datetime.now(timezone.utc).strftime("%d %B %Y, %H:%M UTC")
     e = html.escape
 

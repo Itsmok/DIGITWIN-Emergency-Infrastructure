@@ -10,7 +10,32 @@
  * - Full Dynamic State Synchronization across Map, Graph, Inventory, and Analytics
  */
 
-const API_PREFIX = '/api/v1';
+function resolveApiOrigin() {
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const queryApi = params.get('api');
+    const configured = (window.DIGITWIN_CONFIG && window.DIGITWIN_CONFIG.API_BASE_URL)
+      || queryApi
+      || (window.localStorage ? window.localStorage.getItem('digitwin_api_base') : '')
+      || '';
+    if (configured && /^https?:\/\//i.test(configured.trim())) {
+      return configured.trim().replace(/\/+$/, '');
+    }
+  } catch (e) {}
+  return '';
+}
+
+const API_ORIGIN = resolveApiOrigin();
+const API_PREFIX = `${API_ORIGIN}/api/v1`;
+
+function getApiHeaders(extra = {}) {
+  const headers = { ...extra };
+  try {
+    const token = state && state.authToken ? state.authToken : (window.localStorage ? window.localStorage.getItem('digitwin_auth_token') : '');
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch (e) {}
+  return headers;
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -148,9 +173,12 @@ const INITIAL_EDGES = [
   { from_asset_id: 'tel-4', to_asset_id: 'med-1', dependency_type: '911 Emergency Telemetry', weight: 0.9, from: 'tel-4', to: 'med-1', type: '911 Emergency Telemetry' },
   { from_asset_id: 'tel-4', to_asset_id: 'trn-1', dependency_type: 'CAD Fleet Telemetry', weight: 0.8, from: 'tel-4', to: 'trn-1', type: 'CAD Fleet Telemetry' },
   { from_asset_id: 'tel-2', to_asset_id: 'med-2', dependency_type: 'Clinic Comms Link', weight: 0.7, from: 'tel-2', to: 'med-2', type: 'Clinic Comms Link' },
-  { from_asset_id: 'trn-2', to_asset_id: 'trn-3', dependency_type: 'Corridor Signal Control', weight: 0.8, from: 'trn-2', to: 'trn-3', type: 'Corridor Signal Control' },
   { from_asset_id: 'trn-1', to_asset_id: 'med-1', dependency_type: 'Ambulance Response Route', weight: 0.9, from: 'trn-1', to: 'med-1', type: 'Ambulance Response Route' },
   { from_asset_id: 'trn-3', to_asset_id: 'pwr-1', dependency_type: 'Emergency Repair Crew Access', weight: 0.9, from: 'trn-3', to: 'pwr-1', type: 'Emergency Repair Crew Access' },
+  { from_asset_id: 'pwr-2', to_asset_id: 'med-3', dependency_type: 'Secondary Clinic Feeder', weight: 0.8, from: 'pwr-2', to: 'med-3', type: 'Secondary Clinic Feeder' },
+  { from_asset_id: 'wtr-3', to_asset_id: 'med-3', dependency_type: 'South Potable Line', weight: 0.8, from: 'wtr-3', to: 'med-3', type: 'South Potable Line' },
+  { from_asset_id: 'pwr-5', to_asset_id: 'trn-4', dependency_type: 'Depot Lighting & Cranes', weight: 0.8, from: 'pwr-5', to: 'trn-4', type: 'Depot Lighting & Cranes' },
+  { from_asset_id: 'trn-3', to_asset_id: 'trn-4', dependency_type: 'Primary Relief Corridor Access', weight: 0.9, from: 'trn-3', to: 'trn-4', type: 'Primary Relief Corridor Access' },
 
   // Palakollu Edges
   { from_asset_id: 'pwr-pk-1', to_asset_id: 'wtr-pk-1', dependency_type: 'Primary Pump Power', weight: 1.0, from: 'pwr-pk-1', to: 'wtr-pk-1', type: 'Primary Pump Power' },
@@ -158,7 +186,9 @@ const INITIAL_EDGES = [
   { from_asset_id: 'pwr-pk-1', to_asset_id: 'tel-pk-1', dependency_type: 'Exchange Feed', weight: 1.0, from: 'pwr-pk-1', to: 'tel-pk-1', type: 'Exchange Feed' },
   { from_asset_id: 'pwr-pk-2', to_asset_id: 'wtr-pk-2', dependency_type: 'Reservoir Pump Power', weight: 0.9, from: 'pwr-pk-2', to: 'wtr-pk-2', type: 'Reservoir Pump Power' },
   { from_asset_id: 'pwr-pk-2', to_asset_id: 'tel-pk-2', dependency_type: 'Cell Mast Power', weight: 0.8, from: 'pwr-pk-2', to: 'tel-pk-2', type: 'Cell Mast Power' },
+  { from_asset_id: 'pwr-pk-2', to_asset_id: 'med-pk-2', dependency_type: 'Clinic Distribution Feeder', weight: 0.8, from: 'pwr-pk-2', to: 'med-pk-2', type: 'Clinic Distribution Feeder' },
   { from_asset_id: 'wtr-pk-1', to_asset_id: 'wtr-pk-2', dependency_type: 'Treated Water Line', weight: 1.0, from: 'wtr-pk-1', to: 'wtr-pk-2', type: 'Treated Water Line' },
+  { from_asset_id: 'wtr-pk-1', to_asset_id: 'med-pk-2', dependency_type: 'Clinic Clean Water Supply', weight: 0.8, from: 'wtr-pk-1', to: 'med-pk-2', type: 'Clinic Clean Water Supply' },
   { from_asset_id: 'wtr-pk-2', to_asset_id: 'med-pk-1', dependency_type: 'Hospital Potable Supply', weight: 1.0, from: 'wtr-pk-2', to: 'med-pk-1', type: 'Hospital Potable Supply' },
   { from_asset_id: 'tel-pk-1', to_asset_id: 'med-pk-1', dependency_type: 'Emergency Telemetry', weight: 0.9, from: 'tel-pk-1', to: 'med-pk-1', type: 'Emergency Telemetry' },
   { from_asset_id: 'tel-pk-1', to_asset_id: 'trn-pk-1', dependency_type: 'Fleet CAD Comms', weight: 0.8, from: 'tel-pk-1', to: 'trn-pk-1', type: 'Fleet CAD Comms' },
@@ -190,7 +220,7 @@ async function detectBackendAvailability() {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1600);
-    const res = await fetch('/api/health', { signal: controller.signal });
+    const res = await fetch(`${API_ORIGIN}/api/health`, { signal: controller.signal, headers: getApiHeaders() });
     clearTimeout(timer);
     if (res.ok) {
       const contentType = res.headers.get('content-type') || '';
@@ -198,6 +228,7 @@ async function detectBackendAvailability() {
         const info = await res.json();
         if (info && info.status === 'healthy') {
           state.apiAvailable = true;
+          state.ortoolsAvailable = Boolean(info.ortools_available);
           if (solverModeEl) {
             solverModeEl.textContent = info.ortools_available ? 'Google OR-Tools MIP (API)' : 'Heuristic Knapsack (API)';
           }
@@ -931,7 +962,7 @@ async function fetchSimulationState() {
     try {
       const res = await fetch(`${API_PREFIX}/simulation/run`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           scenario_id: state.activeScenario,
           region: state.activeRegion,
@@ -1015,7 +1046,7 @@ async function fetchOptimizationPlan() {
       const r = state.resources;
       const res = await fetch(
         `${API_PREFIX}/optimizer/solve?scenario_id=${state.activeScenario}&region=${state.activeRegion}&strategy=${state.activeStrategy}&time_hour=${state.simTime}&cyclone_severity=${state.cycloneSeverity}&surge_radius_km=${state.cycloneSurgeKm}&teams=${r.teams}&techs=${r.techs}&vehicles=${r.vehicles}&heavy=${r.heavy}&pumps=${r.pumps}&generators=${r.generators}&max_shift_hours=${r.max_shift_hours}&fault_ids=${faultParam}&repaired_ids=${repParam}`,
-        { method: 'POST' }
+        { method: 'POST', headers: getApiHeaders() }
       );
       if (res.ok) {
         const data = await res.json();
@@ -1859,7 +1890,11 @@ window.simulateRepairAsset = async function(assetId) {
 
   if (state.apiAvailable && !assetId.startsWith('inc-')) {
     try {
-      await fetch(`${API_PREFIX}/assets/${assetId}/repair`, { method: 'POST' });
+      const resp = await fetch(`${API_PREFIX}/assets/${assetId}/repair`, { method: 'POST', headers: getApiHeaders() });
+      if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+        showToast(`Authorization/limit check: HTTP ${resp.status} blocked repair mutation on backend.`, 'warning');
+        return;
+      }
     } catch (e) {}
   }
 
@@ -1915,7 +1950,12 @@ window.confirmTriggerFault = async function() {
 
   if (state.apiAvailable && !assetId.startsWith('inc-')) {
     try {
-      await fetch(`${API_PREFIX}/assets/${assetId}/fault`, { method: 'POST' });
+      const resp = await fetch(`${API_PREFIX}/assets/${assetId}/fault`, { method: 'POST', headers: getApiHeaders() });
+      if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+        closeFaultModal();
+        showToast(`Authorization/limit check: HTTP ${resp.status} blocked fault mutation on backend.`, 'warning');
+        return;
+      }
     } catch (e) {}
   }
 
@@ -2937,7 +2977,10 @@ window.setScenarioFromCard = function(scenId) {
 
 window.triggerOptimizationFromCard = function() {
   fetchOptimizationPlan();
-  showToast('Solving optimal restoration plan via Google OR-Tools MIP...', 'info');
+  const modeMsg = state.ortoolsAvailable
+    ? 'Solving optimal restoration plan via Google OR-Tools MIP...'
+    : 'Evaluating recovery priority plan via Heuristic Knapsack Solver...';
+  showToast(modeMsg, 'info');
 };
 
 window.exportIncidentReport = function(format = 'csv') {

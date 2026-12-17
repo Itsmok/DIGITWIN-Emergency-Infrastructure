@@ -599,9 +599,12 @@ SEED_EDGES = [
     {"from_asset_id": "tel-4", "to_asset_id": "med-1", "dependency_type": "911 Emergency Telemetry", "weight": 0.9, "from": "tel-4", "to": "med-1", "type": "911 Emergency Telemetry"},
     {"from_asset_id": "tel-4", "to_asset_id": "trn-1", "dependency_type": "CAD Fleet Telemetry", "weight": 0.8, "from": "tel-4", "to": "trn-1", "type": "CAD Fleet Telemetry"},
     {"from_asset_id": "tel-2", "to_asset_id": "med-2", "dependency_type": "Clinic Comms Link", "weight": 0.7, "from": "tel-2", "to": "med-2", "type": "Clinic Comms Link"},
-    {"from_asset_id": "trn-2", "to_asset_id": "trn-3", "dependency_type": "Corridor Signal Control", "weight": 0.8, "from": "trn-2", "to": "trn-3", "type": "Corridor Signal Control"},
     {"from_asset_id": "trn-1", "to_asset_id": "med-1", "dependency_type": "Ambulance Response Route", "weight": 0.9, "from": "trn-1", "to": "med-1", "type": "Ambulance Response Route"},
     {"from_asset_id": "trn-3", "to_asset_id": "pwr-1", "dependency_type": "Emergency Repair Crew Access", "weight": 0.9, "from": "trn-3", "to": "pwr-1", "type": "Emergency Repair Crew Access"},
+    {"from_asset_id": "pwr-2", "to_asset_id": "med-3", "dependency_type": "Secondary Clinic Feeder", "weight": 0.8, "from": "pwr-2", "to": "med-3", "type": "Secondary Clinic Feeder"},
+    {"from_asset_id": "wtr-3", "to_asset_id": "med-3", "dependency_type": "South Potable Line", "weight": 0.8, "from": "wtr-3", "to": "med-3", "type": "South Potable Line"},
+    {"from_asset_id": "pwr-5", "to_asset_id": "trn-4", "dependency_type": "Depot Lighting & Cranes", "weight": 0.8, "from": "pwr-5", "to": "trn-4", "type": "Depot Lighting & Cranes"},
+    {"from_asset_id": "trn-3", "to_asset_id": "trn-4", "dependency_type": "Primary Relief Corridor Access", "weight": 0.9, "from": "trn-3", "to": "trn-4", "type": "Primary Relief Corridor Access"},
 
     # PALAKOLLU EDGES
     {"from_asset_id": "pwr-pk-1", "to_asset_id": "wtr-pk-1", "dependency_type": "Primary Pump Power", "weight": 1.0, "from": "pwr-pk-1", "to": "wtr-pk-1", "type": "Primary Pump Power"},
@@ -609,7 +612,9 @@ SEED_EDGES = [
     {"from_asset_id": "pwr-pk-1", "to_asset_id": "tel-pk-1", "dependency_type": "Exchange Feed", "weight": 1.0, "from": "pwr-pk-1", "to": "tel-pk-1", "type": "Exchange Feed"},
     {"from_asset_id": "pwr-pk-2", "to_asset_id": "wtr-pk-2", "dependency_type": "Reservoir Pump Power", "weight": 0.9, "from": "pwr-pk-2", "to": "wtr-pk-2", "type": "Reservoir Pump Power"},
     {"from_asset_id": "pwr-pk-2", "to_asset_id": "tel-pk-2", "dependency_type": "Cell Mast Power", "weight": 0.8, "from": "pwr-pk-2", "to": "tel-pk-2", "type": "Cell Mast Power"},
+    {"from_asset_id": "pwr-pk-2", "to_asset_id": "med-pk-2", "dependency_type": "Clinic Distribution Feeder", "weight": 0.8, "from": "pwr-pk-2", "to": "med-pk-2", "type": "Clinic Distribution Feeder"},
     {"from_asset_id": "wtr-pk-1", "to_asset_id": "wtr-pk-2", "dependency_type": "Treated Water Line", "weight": 1.0, "from": "wtr-pk-1", "to": "wtr-pk-2", "type": "Treated Water Line"},
+    {"from_asset_id": "wtr-pk-1", "to_asset_id": "med-pk-2", "dependency_type": "Clinic Clean Water Supply", "weight": 0.8, "from": "wtr-pk-1", "to": "med-pk-2", "type": "Clinic Clean Water Supply"},
     {"from_asset_id": "wtr-pk-2", "to_asset_id": "med-pk-1", "dependency_type": "Hospital Potable Supply", "weight": 1.0, "from": "wtr-pk-2", "to": "med-pk-1", "type": "Hospital Potable Supply"},
     {"from_asset_id": "tel-pk-1", "to_asset_id": "med-pk-1", "dependency_type": "Emergency Telemetry", "weight": 0.9, "from": "tel-pk-1", "to": "med-pk-1", "type": "Emergency Telemetry"},
     {"from_asset_id": "tel-pk-1", "to_asset_id": "trn-pk-1", "dependency_type": "Fleet CAD Comms", "weight": 0.8, "from": "tel-pk-1", "to": "trn-pk-1", "type": "Fleet CAD Comms"},

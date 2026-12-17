@@ -4,9 +4,17 @@ Endpoints for executing topological cascade simulations, time-stepping,
 resetting baseline state, and querying disaster hazard scenarios.
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import List, Optional
-from app.database import db_get_all_assets, db_get_all_edges, db_get_all_scenarios, db_get_scenario
+from app.core.security import get_client_ip, resolve_principal
+from app.database import (
+    db_get_all_assets,
+    db_get_all_edges,
+    db_get_all_scenarios,
+    db_get_scenario,
+    db_log_simulation_run,
+    db_write_audit_log,
+)
 from app.schemas import ScenarioOut, SimulationRequest, StepRequest, SimulationResponse, EdgeOut
 from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
 
@@ -80,35 +88,111 @@ def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
 
 
 @router.get("/scenarios", response_model=List[ScenarioOut])
-def list_scenarios():
+def list_scenarios(principal: dict = Depends(resolve_principal)):
     """Returns pre-configured disaster hazard scenarios."""
     return db_get_all_scenarios()
 
 
 @router.get("/edges", response_model=List[EdgeOut])
-def list_dependency_edges():
+def list_dependency_edges(principal: dict = Depends(resolve_principal)):
     """Returns all multi-sector infrastructure dependency edges."""
     return db_get_all_edges()
 
 
+@router.get("/validate-topology")
+def validate_topology(
+    region: Optional[str] = Query("bhimavaram", description="Region to validate graph integrity for"),
+    principal: dict = Depends(resolve_principal),
+):
+    """Validates DAG properties, coordinate bounds, and region isolation for engineering review."""
+    target_region = region.lower() if region and region.lower() != "all" else None
+    assets_raw = db_get_all_assets(region=target_region)
+    edges_raw = db_get_all_edges()
+    asset_ids = {a["id"] for a in assets_raw}
+    scoped_edges = [
+        e for e in edges_raw
+        if (e.get("from_asset_id") or e.get("from")) in asset_ids
+        and (e.get("to_asset_id") or e.get("to")) in asset_ids
+    ]
+    engine = CascadeSimulationEngine(assets_raw, scoped_edges)
+    report = engine.validate_graph_integrity()
+    report["region"] = (region or "bhimavaram").lower()
+    return report
+
+
 @router.post("/run", response_model=SimulationResponse)
-def run_simulation(req: SimulationRequest):
+def run_simulation(
+    req: SimulationRequest,
+    request: Request,
+    principal: dict = Depends(resolve_principal),
+):
     """
     Executes multi-sector cascade propagation using NetworkX.
     Synchronizes hazard shock, time degradation, and dependent service failures.
     """
-    return _execute_simulation(req)
+    res = _execute_simulation(req)
+    db_log_simulation_run(
+        scenario_id=req.scenario_id,
+        time_hour=req.time_hour,
+        resilience_score=res.resilience_score,
+        operational_count=res.operational_count,
+        at_risk_count=res.at_risk_count,
+        disrupted_count=res.disrupted_count,
+        compute_time_ms=res.compute_time_ms,
+    )
+    action_name = "INCIDENT_CREATE" if req.custom_incidents else "SIMULATION_RUN"
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action=action_name,
+        resource_type="simulation",
+        resource_id=f"{req.region}:{req.scenario_id}",
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=f"T+{req.time_hour}h resilience={res.resilience_score}% disrupted={res.disrupted_count}",
+    )
+    return res
 
 
 @router.post("/step", response_model=SimulationResponse)
-def step_simulation(req: StepRequest):
+def step_simulation(
+    req: StepRequest,
+    request: Request,
+    principal: dict = Depends(resolve_principal),
+):
     """Advances the simulation clock by delta_hours (clamped at 24h) and recalculates cascades."""
     next_hour = min(24, req.time_hour + req.delta_hours)
     stepped_req = req.model_copy(update={"time_hour": next_hour})
-    return _execute_simulation(stepped_req)
+    res = _execute_simulation(stepped_req)
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="SIMULATION_STEP",
+        resource_type="simulation",
+        resource_id=f"{req.region}:{req.scenario_id}",
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=f"Stepped to T+{next_hour}h resilience={res.resilience_score}%",
+    )
+    return res
 
 
 @router.post("/reset", response_model=SimulationResponse)
-def reset_simulation(region: Optional[str] = Query("bhimavaram", description="Region to reset to nominal baseline")):
+def reset_simulation(
+    request: Request,
+    region: Optional[str] = Query("bhimavaram", description="Region to reset to nominal baseline"),
+    principal: dict = Depends(resolve_principal),
+):
     """Restores the selected region to the 100% nominal baseline state at T+0h."""
-    return _execute_simulation(SimulationRequest(scenario_id="normal", region=region, time_hour=0))
+    res = _execute_simulation(SimulationRequest(scenario_id="normal", region=region, time_hour=0))
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="SIMULATION_RESET",
+        resource_type="simulation",
+        resource_id=str(region or "bhimavaram"),
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details="Baseline restored at T+0h",
+    )
+    return res

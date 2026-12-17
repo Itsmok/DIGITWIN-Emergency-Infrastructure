@@ -1,29 +1,33 @@
-# Multi-stage container definition for DIGITWIN Decision Platform
+# Container build definition for DIGITWIN Technical Pilot & Linux OR-Tools MIP Solver
 FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies
+# Install runtime utilities & C++ stdlib needed for OR-Tools native CBC solver on Linux
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    build-essential \
+    libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
+# Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application source code
+# Copy application source & prepare non-root persistent data volume
 COPY . .
+RUN useradd -m -u 10001 digitwin \
+    && mkdir -p /app/data /app/backups \
+    && chown -R digitwin:digitwin /app
 
-# Expose HTTP port
+USER digitwin
+
 EXPOSE 8000
 
 ENV HOST=0.0.0.0
 ENV PORT=8000
+ENV SQLITE_DB_PATH=/app/data/digitwin.db
 
-# Health check probe
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:8000/api/health || exit 1
 
-CMD ["python", "main.py"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

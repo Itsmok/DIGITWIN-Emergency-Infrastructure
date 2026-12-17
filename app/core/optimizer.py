@@ -31,6 +31,7 @@ STRATEGY_LABELS = [
     ("rapid_feasibility", "Rapid Feasibility (Cost & Time Velocity)"),
     ("balanced", "Balanced Multi-Criteria Optimization"),
 ]
+VALID_STRATEGIES = {s[0] for s in STRATEGY_LABELS}
 
 
 class RecoveryOptimizer:
@@ -192,6 +193,7 @@ class RecoveryOptimizer:
 
         solver_used = "DigiTwin Heuristic Priority Knapsack (OR-Tools native engine unavailable)"
         feasible_indices = set()
+        solved_by_ortools = False
 
         if ORTOOLS_AVAILABLE and pywraplp is not None and scored_items:
             solver = pywraplp.Solver.CreateSolver("SCIP") or pywraplp.Solver.CreateSolver("CBC")
@@ -222,6 +224,7 @@ class RecoveryOptimizer:
 
                 status = solver.Solve()
                 if status in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
+                    solved_by_ortools = True
                     solver_used = "Google OR-Tools MIP Solver (SCIP/CBC Branch & Bound)"
                     for i in range(n):
                         if x[i].solution_value() > 0.5:
@@ -229,7 +232,7 @@ class RecoveryOptimizer:
 
         allocated = {k: 0 for k in avail}
 
-        if not feasible_indices:
+        if not solved_by_ortools:
             # Transparent heuristic fallback: evaluate bridges first if they unblock damaged sites, then sorted score
             order = sorted(
                 range(len(scored_items)),
@@ -316,6 +319,8 @@ class RecoveryOptimizer:
         strategy: str = "bottleneck_cascade",
     ) -> Dict[str, Any]:
         """Solves the multi-resource recovery prioritization plan and compares all 4 strategies."""
+        if strategy not in VALID_STRATEGIES:
+            raise ValueError(f"Invalid recovery strategy '{strategy}'. Supported: {sorted(VALID_STRATEGIES)}")
         if resources is None:
             resources = {
                 "teams": 6,
