@@ -142,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           openssl s_client -connect 127.0.0.1:443 -servername localhost </dev/null 2>/dev/null | grep -E "Protocol|Cipher|Verify return code" | tee ci-artifacts/tls_handshake.txt
-          curl -kfsSI https://127.0.0.1/api/health | tee ci-artifacts/https_headers.txt
+          curl -kfsSD - -o /dev/null https://127.0.0.1/api/health | tee ci-artifacts/https_headers.txt
 
       - name: Explicit OR-Tools CBC MIP solver verification inside Linux container
         run: |
@@ -254,7 +254,7 @@ jobs:
       - name: Run container unit pytest suite & host JS/engine regression
         run: |
           set -euo pipefail
-          docker compose exec -T -e DATABASE_URL=sqlite:////tmp/ci_pytest.db -e SQLITE_DB_PATH=/tmp/ci_pytest.db -e DIGITWIN_AUTH_MODE=demo -e REDIS_URL= -e DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=false \
+          docker compose exec -T -e DATABASE_URL=sqlite:////tmp/ci_pytest.db -e SQLITE_DB_PATH=/tmp/ci_pytest.db -e DIGITWIN_AUTH_MODE=demo -e REDIS_URL= -e DIGITWIN_REQUIRE_REDIS=false -e DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=false \
             digitwin pytest tests/test_digitwin.py -v | tee ci-artifacts/pytest_in_container.txt
           node --check js/app.js
           node --check static/js/app.js
