@@ -8,11 +8,15 @@ import sqlite3
 import json
 import os
 from typing import List, Dict, Any, Optional
-from sqlalchemy.orm import declarative_base
 from app.config import settings
 
-# SQLAlchemy declarative base for ORM compatibility
-Base = declarative_base()
+# Optional SQLAlchemy declarative base for reference ORM schemas; core queries use stdlib sqlite3.
+try:
+    from sqlalchemy.orm import declarative_base
+    Base = declarative_base()
+except Exception:
+    declarative_base = None
+    Base = None
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_FILE = os.getenv("SQLITE_DB_PATH", os.path.join(BASE_DIR, "digitwin.db"))
