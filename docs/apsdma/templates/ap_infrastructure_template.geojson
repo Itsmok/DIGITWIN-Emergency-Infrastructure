@@ -1,0 +1,42 @@
+{
+  "type": "FeatureCollection",
+  "metadata": {
+    "notice": "SYNTHETIC DEMONSTRATION TEMPLATE ONLY - NOT OFFICIAL GOVERNMENT DATA",
+    "crs": "EPSG:4326",
+    "target_authority": "APSDMA Pilot Ingestion Specification"
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "tpl-pwr-001",
+      "properties": {
+        "name": "[TEMPLATE] 132/33kV Pilot Substation",
+        "sector": "PWR",
+        "district": "West Godavari",
+        "mandal": "Bhimavaram",
+        "criticality": 5,
+        "capacity": "132/33 kV"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [81.5220, 16.5440]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "tpl-med-001",
+      "properties": {
+        "name": "[TEMPLATE] Mandal Area Hospital",
+        "sector": "MED",
+        "district": "West Godavari",
+        "mandal": "Palakollu",
+        "criticality": 5,
+        "capacity": "300 Beds / 20 ICU"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [81.7305, 16.5285]
+      }
+    }
+  ]
+}

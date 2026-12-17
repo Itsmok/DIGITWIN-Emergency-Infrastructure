@@ -205,7 +205,35 @@
           <span class="text-[11px] text-emerald-400 font-mono">Simulate Restoration</span>
         </div>
         <div class="p-4 space-y-2 text-xs">
-          <p class="text-slate-300">Dispatches repair crew to restore target asset. Re-energizes downstream feeders, replenishes backup fuel, and lifts downstream facilities out of outage state.</p>
+          <p class="text-slate-300">Dispatches repair crew to restore target asset. Re-energizes downstream feeders, replenishes backup fuel, and lifts downstream facilities out of outage state. Protected by backend RBAC roles.</p>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 6: SECURITY & AUDIT -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800 font-bold">AUTH / RBAC</span>
+            <span class="font-bold text-white">/api/v1/auth/login • /auth/mode • /audit/logs</span>
+          </div>
+          <span class="text-[11px] text-amber-400 font-mono">5-Role Government RBAC</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs text-slate-300">
+          <p>PBKDF2-HMAC-SHA256 authentication, HMAC-SHA256 signed Bearer tokens, per-IP rate limiting (<code class="font-mono">DIGITWIN_RATE_LIMIT_RPM</code>), and immutable audit logging restricted to <code class="font-mono">apsdma_admin</code> / <code class="font-mono">system_admin</code> in <code class="font-mono">DIGITWIN_AUTH_MODE=strict</code>.</p>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 7: AP GIS INGESTION -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">GIS INGEST</span>
+            <span class="font-bold text-white">/api/v1/gis/validate • /import/geojson • /import/csv</span>
+          </div>
+          <span class="text-[11px] text-cyan-400 font-mono">EPSG:4326 Provenance</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs text-slate-300">
+          <p>Validates authorized GeoJSON &amp; CSV spatial layers (CRS check, missing-coord &amp; duplicate detection, AP extent warnings) plus <code class="font-mono">GET /api/v1/simulation/validate-topology</code> DAG cycle verification.</p>
         </div>
       </div>
 
@@ -215,8 +243,8 @@
 
   <!-- FOOTER -->
   <footer class="h-12 bg-[#070b14] border-t border-white/5 px-6 flex items-center justify-between text-xs text-slate-500 font-mono shrink-0">
-    <div>Digi Twin Platform v1.0 • PS-19 • Code Flayer 2.0</div>
-    <div>Vishnu Institute of Technology</div>
+    <div>DIGITWIN v1.1 • Experimental Decision-Support Prototype (Synthetic Data)</div>
+    <div>Prepared for APSDMA Technical Evaluation</div>
   </footer>
 
 </body>
