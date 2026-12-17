@@ -10,9 +10,14 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8000
+      - UVICORN_WORKERS=${UVICORN_WORKERS:-2}
       - DIGITWIN_AUTH_MODE=${DIGITWIN_AUTH_MODE:-demo}
       - DIGITWIN_SECRET_KEY=${DIGITWIN_SECRET_KEY:-}
+      - DIGITWIN_REQUIRE_REDIS=${DIGITWIN_REQUIRE_REDIS:-false}
+      - DIGITWIN_CORS_ORIGINS=${DIGITWIN_CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000,https://localhost}
       - SQLITE_DB_PATH=/app/data/digitwin.db
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./data/digitwin.db}
+      - REDIS_URL=${REDIS_URL:-}
     volumes:
       - digitwin_data:/app/data
       - digitwin_backups:/app/backups
@@ -22,6 +27,20 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: digitwin-redis
+    profiles: ["pilot-db", "pilot-redis"]
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
 
   postgis:
     image: postgis/postgis:15-3.4-alpine
@@ -41,6 +60,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   proxy:
     image: nginx:1.27-alpine
@@ -48,8 +68,10 @@ services:
     profiles: ["pilot-proxy"]
     ports:
       - "80:80"
+      - "443:443"
     volumes:
-      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/${NGINX_CONF_FILE:-nginx.conf}:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/certs:/etc/nginx/certs:ro
     depends_on:
       digitwin:
         condition: service_healthy
@@ -59,3 +81,4 @@ volumes:
   digitwin_data:
   digitwin_backups:
   postgis_data:
+  redis_data:

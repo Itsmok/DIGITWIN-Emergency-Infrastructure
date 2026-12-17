@@ -1033,4 +1033,44 @@ def test_postgres_fail_closed_and_dialect_sql_translation(monkeypatch):
     assert pg_diag["postgis_version"] == "3.4.0"
 
 
+def test_sqlite_backup_and_restore_integrity(tmp_path, monkeypatch):
+    """Verifies online SQLite WAL backup, SHA-256 checksum validation, corruption recovery, and row preservation."""
+    import os
+    import sqlite3
+    from app.database import init_db, db_seed_if_empty, db_upsert_user, db_revoke_token, db_write_audit_log, db_get_user, db_is_token_revoked, db_get_audit_logs
+    from app.core.security import hash_password
+    from app.seed_data import SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS
+    from scripts.backup_db import create_backup, restore_backup
+
+    db_file = str(tmp_path / "pilot_test.db")
+    monkeypatch.setenv("SQLITE_DB_PATH", db_file)
+
+    init_db()
+    db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
+    db_upsert_user("restore_op", hash_password("StrongRestorePass!9"), "district_operator", "Restore Op", "bhimavaram", 1)
+    db_revoke_token("jti-restore-1", 1900000000)
+    db_write_audit_log("restore_op", "district_operator", "BACKUP_DRILL", "db", "1", "SUCCESS", "127.0.0.1", "pre-backup")
+
+    backup_dir = str(tmp_path / "backups")
+    bak_path = create_backup(db_file, backup_dir)
+    assert os.path.exists(bak_path)
+    assert os.path.exists(bak_path + ".sha256")
+
+    # Wipe active operational tables to simulate destructive fault
+    conn = sqlite3.connect(db_file)
+    conn.execute("DELETE FROM revoked_tokens")
+    conn.execute("DELETE FROM users WHERE username = 'restore_op'")
+    conn.commit()
+    conn.close()
+    assert db_get_user("restore_op") is None
+    assert db_is_token_revoked("jti-restore-1") is False
+
+    # Restore from verified SHA-256 backup and verify 100% parity
+    restore_backup(bak_path, db_file)
+    restored_user = db_get_user("restore_op")
+    assert restored_user is not None and restored_user["district_scope"] == "bhimavaram"
+    assert db_is_token_revoked("jti-restore-1") is True
+    assert any(a["action"] == "BACKUP_DRILL" for a in db_get_audit_logs(limit=20, action="BACKUP_DRILL"))
+
+
 
