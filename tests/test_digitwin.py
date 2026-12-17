@@ -711,6 +711,7 @@ def test_legitimate_feedback_cycle_simulation():
     eng = CascadeSimulationEngine(assets, edges)
     integrity = eng.validate_graph_integrity()
     assert integrity["feedback_cycles"] == [["P1", "W1"]]
+    assert set(integrity["feedback_cycles"][0]) == {"P1", "W1"}
     res_t0 = eng.run_simulation(["W1"], time_hour=0)
     assert res_t0["resilience_score"] == 17.9
     res_t4 = eng.run_simulation(["W1"], time_hour=4)

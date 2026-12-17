@@ -313,8 +313,13 @@ class CascadeSimulationEngine:
 
     def validate_graph_integrity(self) -> Dict[str, Any]:
         """Verifies DAG properties, coordinate bounds, dangling edges, region isolation, and edge validity."""
-        all_cycles = list(nx.simple_cycles(self.graph))
-        self_loops = list(nx.selfloop_edges(self.graph))
+        raw_cycles = list(nx.simple_cycles(self.graph))
+        # Rotate each directed cycle so its lexicographically smallest ID starts first for determinism
+        all_cycles = sorted(
+            (c[c.index(min(c)):] + c[:c.index(min(c))] for c in raw_cycles if c),
+            key=tuple,
+        )
+        self_loops = sorted(nx.selfloop_edges(self.graph))
         feedback_cycles = [c for c in all_cycles if len(c) > 1]
         isolated = [n for n in self.graph.nodes if self.graph.degree(n) == 0]
         invalid_coords = []
