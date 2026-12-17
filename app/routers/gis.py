@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 
 from app.core.gis_ingestion import (
+    MAX_CSV_BYTES,
     SUPPORTED_LAYER_TYPES,
     csv_to_geojson_collection,
     validate_geojson_payload,
@@ -39,7 +40,7 @@ class CSVImportRequest(BaseModel):
     dataset_version: str = Field(default="1.0.0", max_length=32)
     layer_type: str = Field(..., description="Supported AP GIS layer category")
     crs: str = Field(default="EPSG:4326")
-    csv_content: str = Field(..., min_length=10)
+    csv_content: str = Field(..., min_length=10, max_length=MAX_CSV_BYTES)
 
 
 @router.get("/layers")

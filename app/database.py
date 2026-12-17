@@ -27,9 +27,7 @@ def get_connection():
     conn = sqlite3.connect(DB_FILE, check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
     except Exception:
         pass
@@ -40,6 +38,11 @@ def init_db():
     conn = get_connection()
     try:
         cur = conn.cursor()
+        try:
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+        except Exception:
+            pass
 
         cur.execute("""
         CREATE TABLE IF NOT EXISTS assets (
@@ -167,7 +170,18 @@ def init_db():
         )
         """)
 
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS revoked_tokens (
+            jti TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -226,6 +240,9 @@ def db_update_asset(
             (status, max(0, int(backup_hours_left)), failure_reason, float(operational_capacity), asset_id),
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
     return db_get_asset(asset_id)
@@ -321,6 +338,9 @@ def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], 
                 )
 
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -345,6 +365,9 @@ def db_log_simulation_run(
             (scenario_id, time_hour, resilience_score, operational_count, at_risk_count, disrupted_count, compute_time_ms),
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -370,6 +393,9 @@ def db_write_audit_log(
             (actor_username, actor_role, action, resource_type, resource_id, outcome, client_ip, details[:500]),
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -430,6 +456,9 @@ def db_upsert_user(
             (username, password_hash, role, full_name, district_scope, is_active),
         )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
     user = db_get_user(username)
@@ -532,6 +561,9 @@ def db_save_gis_dataset(
                 ),
             )
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
     return {
@@ -611,5 +643,32 @@ def db_get_health_diagnostics() -> Dict[str, Any]:
             "audit_events": audit_cnt,
             "gis_datasets": gis_cnt,
         }
+    finally:
+        conn.close()
+
+
+def db_revoke_token(jti: str, expires_at: int) -> None:
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM revoked_tokens WHERE expires_at < strftime('%s', 'now')")
+        conn.execute(
+            "INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
+            (jti, int(expires_at)),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def db_is_token_revoked(jti: str) -> bool:
+    if not jti:
+        return False
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+        return row is not None
     finally:
         conn.close()

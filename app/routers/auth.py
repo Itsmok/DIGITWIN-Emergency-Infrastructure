@@ -6,21 +6,25 @@ Provides login verification, role inspection, demo-mode evaluation token helper
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.core.security import (
     VALID_ROLES,
     create_access_token,
+    decode_access_token,
     get_client_ip,
     hash_password,
+    login_tracker,
     require_roles,
     resolve_principal,
     verify_password,
 )
-from app.database import db_get_audit_logs, db_get_user, db_list_users, db_upsert_user, db_write_audit_log
+from app.database import db_get_audit_logs, db_get_user, db_list_users, db_revoke_token, db_upsert_user, db_write_audit_log
 
 router = APIRouter(tags=["Security & Audit"])
+_logout_bearer = HTTPBearer(auto_error=False)
 
 
 class LoginRequest(BaseModel):
@@ -56,23 +60,49 @@ def get_auth_mode(principal: dict = Depends(resolve_principal)):
 @router.post("/auth/login")
 def login(req: LoginRequest, request: Request):
     """Authenticates a registered user via salted PBKDF2-HMAC-SHA256 verification and returns a signed Bearer token."""
-    user = db_get_user(req.username.strip())
+    username = req.username.strip()
     client_ip = get_client_ip(request)
-    if not user or not user.get("is_active") or not verify_password(req.password, user["password_hash"]):
+    retry_after = login_tracker.check_locked(username, client_ip)
+    if retry_after > 0:
         db_write_audit_log(
-            actor_username=req.username.strip(),
+            actor_username=username,
+            actor_role="anonymous",
+            action="LOGIN_THROTTLED",
+            resource_type="session",
+            outcome="DENIED",
+            client_ip=client_ip,
+            details=f"Temporary lockout active ({retry_after}s remaining)",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed login attempts. Retry in {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    user = db_get_user(username)
+    if not user or not user.get("is_active") or not verify_password(req.password, user["password_hash"]):
+        locked_for = login_tracker.record_failure(username, client_ip)
+        db_write_audit_log(
+            actor_username=username,
             actor_role="anonymous",
             action="LOGIN",
             resource_type="session",
             outcome="DENIED",
             client_ip=client_ip,
-            details="Invalid username or password",
+            details="Invalid username or password" + (f" (lockout {locked_for}s triggered)" if locked_for else ""),
         )
+        if locked_for:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many failed login attempts. Account/IP throttled for {locked_for} seconds.",
+                headers={"Retry-After": str(locked_for)},
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
 
+    login_tracker.clear(username, client_ip)
     token = create_access_token(
         username=user["username"],
         role=user["role"],
@@ -95,6 +125,32 @@ def login(req: LoginRequest, request: Request):
         "role": user["role"],
         "district_scope": user.get("district_scope", "all"),
     }
+
+
+@router.post("/auth/logout")
+def logout(
+    request: Request,
+    creds: Optional[HTTPAuthorizationCredentials] = Depends(_logout_bearer),
+):
+    """Revokes the supplied Bearer token's jti identifier until expiration."""
+    if not creds or not creds.credentials:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required to log out.")
+    claims = decode_access_token(creds.credentials)
+    jti = claims.get("jti", "")
+    exp = int(claims.get("exp", 0))
+    if jti:
+        db_revoke_token(jti, exp)
+    db_write_audit_log(
+        actor_username=claims["sub"],
+        actor_role=claims["role"],
+        action="LOGOUT",
+        resource_type="session",
+        resource_id=jti,
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details="Bearer token revoked cleanly",
+    )
+    return {"status": "revoked", "jti": jti}
 
 
 @router.post("/auth/demo-token")

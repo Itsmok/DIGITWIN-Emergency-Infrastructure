@@ -91,12 +91,14 @@ class CascadeSimulationEngine:
     def __init__(self, assets: List[Dict[str, Any]], edges: List[Dict[str, Any]]):
         self.raw_assets = {a["id"]: dict(a) for a in assets}
         self.raw_edges = edges
+        self.dangling_edges: List[Dict[str, Any]] = []
         self.graph = nx.DiGraph()
         self._build_graph()
 
     def _build_graph(self) -> None:
-        """Constructs the directed dependency graph."""
+        """Constructs the directed dependency graph and records dangling edge references."""
         self.graph.clear()
+        self.dangling_edges = []
         for a_id, a in self.raw_assets.items():
             self.graph.add_node(a_id, **a)
 
@@ -107,6 +109,8 @@ class CascadeSimulationEngine:
             weight = float(e.get("weight", 1.0))
             if from_id in self.raw_assets and to_id in self.raw_assets:
                 self.graph.add_edge(from_id, to_id, dependency_type=dep_type, weight=weight)
+            else:
+                self.dangling_edges.append({"from_asset_id": from_id, "to_asset_id": to_id, "dependency_type": dep_type})
 
     def run_simulation(
         self,
@@ -308,9 +312,10 @@ class CascadeSimulationEngine:
             return []
 
     def validate_graph_integrity(self) -> Dict[str, Any]:
-        """Verifies DAG properties, coordinate bounds, region isolation, and edge validity."""
-        cycles = list(nx.simple_cycles(self.graph))
+        """Verifies DAG properties, coordinate bounds, dangling edges, region isolation, and edge validity."""
+        all_cycles = list(nx.simple_cycles(self.graph))
         self_loops = list(nx.selfloop_edges(self.graph))
+        feedback_cycles = [c for c in all_cycles if len(c) > 1]
         isolated = [n for n in self.graph.nodes if self.graph.degree(n) == 0]
         invalid_coords = []
         cross_region_edges = []
@@ -329,9 +334,12 @@ class CascadeSimulationEngine:
 
         return {
             "is_dag": nx.is_directed_acyclic_graph(self.graph),
-            "cycle_count": len(cycles),
-            "cycles": cycles[:10],
+            "cycle_count": len(all_cycles),
+            "cycles": all_cycles[:10],
+            "feedback_cycles": feedback_cycles[:10],
             "self_loops": self_loops,
+            "dangling_edges": self.dangling_edges[:20],
+            "dangling_edge_count": len(self.dangling_edges),
             "node_count": self.graph.number_of_nodes(),
             "edge_count": self.graph.number_of_edges(),
             "isolated_nodes": isolated,

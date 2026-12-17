@@ -24,6 +24,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
 from app.config import settings
+from app.database import db_is_token_revoked, db_write_audit_log
 
 logger = logging.getLogger("digitwin.security")
 
@@ -123,6 +124,8 @@ def decode_access_token(token: str) -> Dict[str, str]:
             raise ValueError("Token expired")
         if payload.get("role") not in VALID_ROLES:
             raise ValueError("Invalid role claim")
+        if db_is_token_revoked(payload.get("jti", "")):
+            raise ValueError("Token has been revoked")
         return payload
     except ValueError as exc:
         raise HTTPException(
@@ -189,6 +192,19 @@ def require_roles(*allowed_roles: str, strict_admin: bool = False) -> Callable:
                 detail="Authenticated administrator token required.",
             )
         if role not in allowed_set:
+            try:
+                db_write_audit_log(
+                    actor_username=principal.get("username", "anonymous"),
+                    actor_role=role or "anonymous",
+                    action="RBAC_DENIED",
+                    resource_type="endpoint",
+                    resource_id=request.url.path,
+                    outcome="DENIED",
+                    client_ip=get_client_ip(request),
+                    details=f"Requires one of: {', '.join(sorted(allowed_set))}",
+                )
+            except Exception:
+                pass
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Role '{role}' lacks permission for this operation (requires one of: {', '.join(sorted(allowed_set))}).",
@@ -196,6 +212,49 @@ def require_roles(*allowed_roles: str, strict_admin: bool = False) -> Callable:
         return principal
 
     return _checker
+
+
+class LoginAttemptTracker:
+    """Sliding-window brute-force throttle locking repeated failed login attempts."""
+
+    def __init__(self, max_failures: int = 5, window_seconds: int = 300, lockout_seconds: int = 60):
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.lockout_seconds = lockout_seconds
+        self._failures: Dict[str, deque] = defaultdict(deque)
+        self._locked_until: Dict[str, float] = {}
+
+    def _key(self, username: str, client_ip: str) -> str:
+        return f"{username.lower()}|{client_ip}"
+
+    def check_locked(self, username: str, client_ip: str) -> int:
+        key = self._key(username, client_ip)
+        now = time.monotonic()
+        until = self._locked_until.get(key, 0.0)
+        if until > now:
+            return max(1, int(until - now))
+        self._locked_until.pop(key, None)
+        return 0
+
+    def record_failure(self, username: str, client_ip: str) -> int:
+        key = self._key(username, client_ip)
+        now = time.monotonic()
+        dq = self._failures[key]
+        while dq and (now - dq[0]) > self.window_seconds:
+            dq.popleft()
+        dq.append(now)
+        if len(dq) >= self.max_failures:
+            self._locked_until[key] = now + self.lockout_seconds
+            return self.lockout_seconds
+        return 0
+
+    def clear(self, username: str, client_ip: str) -> None:
+        key = self._key(username, client_ip)
+        self._failures.pop(key, None)
+        self._locked_until.pop(key, None)
+
+
+login_tracker = LoginAttemptTracker()
 
 
 def get_client_ip(request: Optional[Request]) -> str:

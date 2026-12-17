@@ -35,6 +35,8 @@ SUPPORTED_SECTORS = ("PWR", "WTR", "MED", "TEL", "TRN", "ADMIN", "HAZARD")
 # Approximate Andhra Pradesh geographic bounding box (for plausibility warnings)
 AP_LAT_MIN, AP_LAT_MAX = 12.50, 19.30
 AP_LNG_MIN, AP_LNG_MAX = 76.60, 84.90
+MAX_GIS_FEATURES = 5000
+MAX_CSV_BYTES = 2_000_000
 
 
 def _centroid_from_geometry(geometry: Dict[str, Any]) -> Tuple[Optional[float], Optional[float], str]:
@@ -104,9 +106,20 @@ def validate_geojson_payload(
     features = geojson_obj.get("features") or []
     if not isinstance(features, list) or len(features) == 0:
         errors.append("FeatureCollection contains zero features.")
+    elif len(features) > MAX_GIS_FEATURES:
+        errors.append(f"FeatureCollection exceeds safety limit of {MAX_GIS_FEATURES} features per import ({len(features)} provided).")
+        return {
+            "is_valid": False,
+            "errors": errors,
+            "warnings": warnings,
+            "valid_features": [],
+            "rejected_count": len(features),
+            "crs": norm_crs,
+        }
 
     seen_ids = set()
-    seen_coords: List[Tuple[str, float, float]] = []
+    # O(N) spatial grid index (~11m buckets at 1e-4 deg) prevents O(N^2) CPU stall on large datasets
+    grid_buckets: Dict[Tuple[int, int], List[Tuple[str, float, float]]] = {}
     rejected_count = 0
 
     for idx, feat in enumerate(features):
@@ -134,7 +147,7 @@ def validate_geojson_payload(
             continue
 
         lat, lng, gtype = _centroid_from_geometry(geom)
-        if lat is None or lng is None or math.isnan(lat) or math.isnan(lng):
+        if lat is None or lng is None or math.isnan(lat) or math.isnan(lng) or math.isinf(lat) or math.isinf(lng):
             rejected_count += 1
             errors.append(f"Feature[{idx}] ({fid}): Missing or non-numeric geometry coordinates.")
             continue
@@ -150,10 +163,22 @@ def validate_geojson_payload(
             continue
         seen_ids.add(fid)
 
-        for prev_id, plat, plng in seen_coords:
-            if abs(plat - lat) < 1e-4 and abs(plng - lng) < 1e-4 and gtype == "Point":
-                warnings.append(f"Feature '{fid}' shares near-coincident coordinates (<11m) with '{prev_id}'.")
-        seen_coords.append((fid, lat, lng))
+        bx, by = int(math.floor(lat * 10000)), int(math.floor(lng * 10000))
+        if gtype == "Point":
+            cell_list = grid_buckets.setdefault((bx, by), [])
+            matched = False
+            for dx in (-1, 0, 1):
+                if matched:
+                    break
+                for dy in (-1, 0, 1):
+                    for prev_id, plat, plng in grid_buckets.get((bx + dx, by + dy), ()):
+                        if abs(plat - lat) < 1e-4 and abs(plng - lng) < 1e-4:
+                            if len(warnings) < 50:
+                                warnings.append(f"Feature '{fid}' shares near-coincident coordinates (<11m) with '{prev_id}'.")
+                            matched = True
+                            break
+            if len(cell_list) < 2:
+                cell_list.append((fid, lat, lng))
 
         if not (AP_LAT_MIN <= lat <= AP_LAT_MAX and AP_LNG_MIN <= lng <= AP_LNG_MAX):
             warnings.append(f"Feature '{fid}' ({lat:.4f}, {lng:.4f}) falls outside standard Andhra Pradesh bounds.")

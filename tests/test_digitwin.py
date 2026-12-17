@@ -495,3 +495,154 @@ def test_csv_formula_neutralization_helper():
     assert _safe_csv_cell("Normal Label") == "Normal Label"
 
 
+def test_login_bruteforce_lockout_and_token_revocation():
+    """Verifies per-account/IP brute-force throttling (429) and logout jti revocation (401)."""
+    from fastapi.testclient import TestClient
+    from app.core.security import hash_password, login_tracker
+    from app.database import db_upsert_user
+    from main import app
+
+    db_upsert_user("bf_test_user", hash_password("CorrectPilotPass!99"), "district_operator", "BF User", "all")
+    login_tracker.clear("bf_test_user", "testclient")
+
+    client = TestClient(app)
+    for _ in range(4):
+        r = client.post("/api/v1/auth/login", json={"username": "bf_test_user", "password": "wrong"})
+        assert r.status_code == 401
+
+    locked = client.post("/api/v1/auth/login", json={"username": "bf_test_user", "password": "wrong"})
+    assert locked.status_code == 429
+    assert "retry-after" in locked.headers
+
+    still_locked = client.post("/api/v1/auth/login", json={"username": "bf_test_user", "password": "CorrectPilotPass!99"})
+    assert still_locked.status_code == 429
+
+    # Clear lock and test token revocation via /auth/logout
+    login_tracker.clear("bf_test_user", "testclient")
+    ok_res = client.post("/api/v1/auth/login", json={"username": "bf_test_user", "password": "CorrectPilotPass!99"})
+    assert ok_res.status_code == 200
+    tok = ok_res.json()["access_token"]
+
+    assert client.post("/api/v1/assets/pwr-4/fault", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+    assert client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+    assert client.post("/api/v1/assets/pwr-4/repair", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
+
+
+def test_rbac_denial_audit_logging_and_all_five_roles():
+    """Verifies all 5 RBAC roles against sensitive endpoints and audit logging of RBAC_DENIED."""
+    from fastapi.testclient import TestClient
+    from app.core.security import create_access_token
+    from main import app
+
+    client = TestClient(app)
+    ro_tok = create_access_token("role_ro", "readonly_analyst")
+    resp_tok = create_access_token("role_resp", "response_officer")
+    dist_tok = create_access_token("role_dist", "district_operator")
+    aps_tok = create_access_token("role_aps", "apsdma_admin")
+    sys_tok = create_access_token("role_sys", "system_admin")
+
+    assert client.post("/api/v1/assets/pwr-4/fault", headers={"Authorization": f"Bearer {resp_tok}"}).status_code == 200
+    assert client.post("/api/v1/gis/import/csv", json={
+        "dataset_name": "RoleCheck", "source_department": "S", "layer_type": "shelter_evacuation",
+        "crs": "EPSG:4326", "csv_content": "feature_id,name,sector,lat,lng\nrc1,S1,ADMIN,16.5,81.5\n",
+    }, headers={"Authorization": f"Bearer {resp_tok}"}).status_code == 403
+    assert client.get("/api/v1/auth/users", headers={"Authorization": f"Bearer {dist_tok}"}).status_code == 403
+    assert client.post("/api/v1/auth/users", json={
+        "username": "newop", "password": "OperatorPassword!23", "role": "district_operator"
+    }, headers={"Authorization": f"Bearer {aps_tok}"}).status_code == 403
+
+    assert client.get("/api/v1/auth/users", headers={"Authorization": f"Bearer {aps_tok}"}).status_code == 200
+    assert client.get("/api/v1/audit/logs?action=RBAC_DENIED&limit=10", headers={"Authorization": f"Bearer {sys_tok}"}).status_code == 200
+    denied_logs = client.get("/api/v1/audit/logs?action=RBAC_DENIED&limit=10", headers={"Authorization": f"Bearer {sys_tok}"}).json()
+    assert len(denied_logs) >= 1
+    assert any(row["outcome"] == "DENIED" for row in denied_logs)
+
+
+def test_gis_oversized_cap_and_fast_spatial_validation():
+    """Verifies >5000 feature import rejection and O(N) spatial validation latency."""
+    import time
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+    feats_2500 = [
+        {"type": "Feature", "id": f"fast-{i}", "properties": {"name": f"Asset {i}", "sector": "PWR"}, "geometry": {"type": "Point", "coordinates": [81.4 + (i % 100) * 0.002, 16.4 + (i // 100) * 0.002]}}
+        for i in range(2500)
+    ]
+    t0 = time.perf_counter()
+    res_2500 = client.post("/api/v1/gis/validate", json={
+        "dataset_name": "SpeedCheck", "source_department": "Audit", "layer_type": "power_infrastructure",
+        "crs": "EPSG:4326", "geojson": {"type": "FeatureCollection", "features": feats_2500},
+    })
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert res_2500.status_code == 200
+    assert res_2500.json()["is_valid"] is True
+    assert elapsed_ms < 2000.0
+
+    # Adversarial collocated coordinates (2500 identical points must remain O(N) without warning flood)
+    collocated_2500 = [
+        {"type": "Feature", "id": f"col-{i}", "properties": {"name": f"Same {i}", "sector": "PWR"}, "geometry": {"type": "Point", "coordinates": [81.5, 16.5]}}
+        for i in range(2500)
+    ]
+    t1 = time.perf_counter()
+    res_col = client.post("/api/v1/gis/validate", json={
+        "dataset_name": "CollocatedCheck", "source_department": "Audit", "layer_type": "power_infrastructure",
+        "crs": "EPSG:4326", "geojson": {"type": "FeatureCollection", "features": collocated_2500},
+    })
+    assert res_col.status_code == 200
+    assert (time.perf_counter() - t1) * 1000.0 < 1500.0
+    assert len(res_col.json()["warnings"]) <= 50
+
+    feats_5001 = feats_2500 + feats_2500 + [{"type": "Feature", "id": "over-1", "properties": {"name": "Over", "sector": "PWR"}, "geometry": {"type": "Point", "coordinates": [81.5, 16.5]}}]
+    res_over = client.post("/api/v1/gis/import/geojson", json={
+        "dataset_name": "TooBig", "source_department": "Audit", "layer_type": "power_infrastructure",
+        "crs": "EPSG:4326", "geojson": {"type": "FeatureCollection", "features": feats_5001},
+    })
+    assert res_over.status_code == 422
+
+
+def test_dangling_edge_and_self_loop_diagnostics():
+    """Distinguishes multi-node feedback cycles from self-loops and missing dangling edges."""
+    assets = [
+        {"id": "n1", "name": "N1", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "t", "criticality": 4},
+        {"id": "n2", "name": "N2", "sector": "WTR", "lat": 16.51, "lng": 81.51, "region": "t", "criticality": 3},
+    ]
+    edges = [
+        {"from_asset_id": "n1", "to_asset_id": "n1", "dependency_type": "primary_feed", "weight": 1.0},
+        {"from_asset_id": "n1", "to_asset_id": "missing-id", "dependency_type": "primary_feed", "weight": 1.0},
+        {"from_asset_id": "n1", "to_asset_id": "n2", "dependency_type": "primary_feed", "weight": 1.0},
+    ]
+    report = CascadeSimulationEngine(assets, edges).validate_graph_integrity()
+    assert report["is_dag"] is False
+    assert len(report["self_loops"]) == 1
+    assert report["feedback_cycles"] == []
+    assert report["dangling_edge_count"] == 1
+
+
+def test_gis_import_failure_transaction_rollback():
+    """Verifies atomic rollback if an error occurs mid-way during GIS dataset persistence."""
+    import pytest
+    from app.database import db_list_gis_datasets, db_save_gis_dataset
+
+    bad_midway = [
+        {"feature_id": "ok-1", "name": "Valid", "layer_type": "power_infrastructure", "sector": "PWR", "lat": 16.5, "lng": 81.5},
+        {"feature_id": "bad-2", "name": None, "layer_type": "power_infrastructure", "sector": "PWR", "lat": 16.51, "lng": 81.51},
+    ]
+    with pytest.raises(Exception):
+        db_save_gis_dataset(
+            dataset_id="ds-rollback-test",
+            dataset_name="RollbackCheck",
+            source_department="Audit",
+            dataset_version="1.0",
+            layer_type="power_infrastructure",
+            crs="EPSG:4326",
+            validation_status="VALIDATED",
+            provenance={},
+            created_by="audit",
+            features=bad_midway,
+        )
+    ids = {d["id"] for d in db_list_gis_datasets()}
+    assert "ds-rollback-test" not in ids
+
+
+

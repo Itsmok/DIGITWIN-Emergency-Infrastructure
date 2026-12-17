@@ -6,26 +6,14 @@ All checks listed below were executed cleanly on branch `apsdma-readiness` with 
 
 ## 1. Automated Backend, Security, GIS & Math Test Suite (`pytest`)
 - **Command:** `pytest tests/test_digitwin.py -v`
-- **Result:** **18 Passed, 0 Failed, 0 Skipped** (`2.14s` post-DAG fix)
+- **Result:** **23 Passed, 0 Failed, 0 Skipped** (`3.10s` post-adversarial hardening)
 - **Verified Coverage:**
-  1. GIS coordinate bounds & regional counts (`22` Bhimavaram, `10` Palakollu).
-  2. Strict regional filtering isolation (`bhimavaram`, `palakollu`, `empty`).
-  3. Flood cascade propagation (`resilience < 100%`, downstream WTR/MED impact).
-  4. Simulation reset baseline restoration (`100%` operational at `T+0h`).
-  5. Recovery optimizer multi-resource allocation bounds (`allocated <= available`).
-  6. Cyclone severity (`cat1..cat4`), storm surge (`>= 18 km`), & bridge blockage (`trn-3` access edge).
-  7. FastAPI REST health, assets, scenarios, simulation, optimizer, & CSV endpoints.
-  8. Palakollu regional Flood/Cyclone/Grid Trip scenarios & empty Kaza `0.0%` handling.
-  9. `/api/v1/simulation/step` (+1h clamped `0..24`) & `/api/v1/simulation/reset`.
-  10. Bridge access precedence & dynamic 4-strategy comparison differences.
-  11. Printable HTML report rendering with local `/vendor/tailwind.min.js` & APSDMA disclaimer.
-  12. Topology DAG integrity (`is_dag=True`, `cycles=0`, `isolated_nodes=[]`) & infinite-loop safety on injected cycles.
-  13. Simulation repeatability & independent algebraic verification of resilience score.
-  14. Invalid input rejection (`422` on out-of-bounds `time_hour` and invalid strategy strings) & `0`-team infeasible optimization.
-  15. Multi-session isolation (`custom_incidents` in Session A do not leak into Session B).
-  16. Security regression: PBKDF2-HMAC-SHA256 verification, tampered token `401`, `readonly_analyst` RBAC `403` blocks, `strict` mode `401`/`403`, audit log entries (`LOGIN`), and `nosniff`/`DENY` headers.
-  17. AP GIS GeoJSON/CSV ingestion validation (`EPSG:4326` CRS enforcement, duplicate ID rejection, provenance registration, isolated feature storage).
-  18. CSV formula injection prefix neutralization (`=`, `+`, `-`, `@`).
+  1–18: Core GIS counts & coordinates, region isolation, Flood/Cyclone/Grid-Trip cascades, reset, optimizer bounds, bridge precedence, CSV/HTML exports, DAG integrity, independent resilience math checks, invalid `422` inputs, multi-session isolation, PBKDF2/token/RBAC/audit logs, GIS CRS/duplicate validation, formula neutralization.
+  19. Login brute-force throttling (`429 Retry-After` after 5 failures) & `/auth/logout` `jti` token revocation (`401`).
+  20. Full 5-role sensitivity matrix & `RBAC_DENIED` audit log persistence.
+  21. Spatial validation O($N$) latency on `2,500` collocated points (`24.0 ms`) & rejection of `> 5,000` feature uploads (`422`).
+  22. Distinction between feedback cycles, self-loops, and dangling edge references (`validate_graph_integrity()`).
+  23. Transactional SQLite rollback verification on mid-import GIS persistence failure (`test_gis_import_failure_transaction_rollback`).
 
 ---
 
@@ -42,15 +30,19 @@ All checks listed below were executed cleanly on branch `apsdma-readiness` with 
 
 ---
 
-## 4. Measured Performance & Concurrency Benchmarks (`scripts/benchmark_load.py`)
-Executed directly via `python scripts/benchmark_load.py` on this Windows host (heuristic optimizer fallback active):
+## 4. Measured Performance & Concurrency Benchmarks
+Executed on this Windows workstation (heuristic optimizer fallback active; SQLite WAL active):
 
-| Benchmark Case | Simulation Latency | Optimizer Latency | Peak Traced Mem | Status |
-| :--- | :---: | :---: | :---: | :--- |
-| **22 nodes (Bhimavaram seed)** | `7.24 ms` | `7.02 ms` | `0.11 MB` | Passed (`resilience=62.6%`) |
-| **100 nodes (Synthetic district)** | `21.04 ms` | `64.19 ms` | `0.57 MB` | Passed |
-| **500 nodes (Synthetic multi-mandal)** | `104.73 ms` | `393.00 ms` | `2.75 MB` | Passed |
-| **12 Concurrent API Workers (36 reqs)** | `p50=93.35 ms` | `p95=175.48 ms` | Wall: `370.6 ms` | **36/36 HTTP 200** (Zero SQLite lock errors) |
+| Benchmark Case | Measured Latency / Throughput | Peak Traced Mem | Status |
+| :--- | :--- | :---: | :--- |
+| **22 nodes (`benchmark_load.py`)** | `sim=10.45–13.51 ms`, `opt=17.25–22.57 ms` | `0.11 MB` | Passed (`resilience=62.6%`) |
+| **100 nodes (`benchmark_load.py`)** | `sim=21.04–64.14 ms`, `opt=64.19–126.25 ms` | `0.57 MB` | Passed |
+| **500 nodes (`benchmark_load.py`)** | `sim=104.73–153.79 ms`, `opt=393.00–753.18 ms` | `2.75 MB` | Passed |
+| **2,500 collocated GIS features (`validate`)** | **`24.0 ms`** (after O($N$) spatial bucket fix) | — | Passed (HTTP `200`, `warnings <= 50`) |
+| **12 Concurrent API Workers (36 reqs)** | `36/36 HTTP 200`, wall `372.9–527.3 ms` (`p50=112.96–143.46 ms`, `p95=208.95–246.74 ms`) | — | Passed |
+| **16 Concurrent API Workers (64 reqs, profiled)** | `32/32 pairs HTTP 200`, wall `1808.5 ms`, process CPU `2328.1 ms`, `Sim p50=407.81 ms`, `Opt p50=410.22 ms` | `3.03 MB` | Passed (Bottleneck: synchronous SQLite log writes per request) |
+
+See [FINAL_INDEPENDENT_TECHNICAL_AUDIT.md](FINAL_INDEPENDENT_TECHNICAL_AUDIT.md) for complete severity-classified adversarial findings and retest evidence.
 
 ---
 
