@@ -934,4 +934,103 @@ def test_redis_shared_multiworker_rate_limit_lockout_and_fail_closed():
         settings.AUTH_MODE = old_mode
 
 
+def test_postgres_fail_closed_and_dialect_sql_translation(monkeypatch):
+    """
+    Verifies PostgreSQL fail-closed behavior when driver is absent plus dialect SQL
+    translation across assets, users, revoked_tokens, GIS datasets, and migrations.
+    """
+    import os
+    import pytest
+    import app.database as db_mod
+
+    # 1. Fail closed if DATABASE_URL selects PostgreSQL without psycopg installed
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/digitwin")
+    assert db_mod.is_postgres_backend() is True
+    if not db_mod.PSYCOPG_AVAILABLE:
+        with pytest.raises(RuntimeError, match="psycopg"):
+            db_mod.get_connection()
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert db_mod.is_postgres_backend() is False
+
+    # 2. Verify schema_migrations seeded on SQLite & PostGIS DDL parity
+    diag = db_mod.db_get_health_diagnostics()
+    assert diag["schema_version"] == "001_postgis_schema"
+    with open(os.path.join(db_mod.MIGRATIONS_DIR, "001_postgis_schema.sql"), "r", encoding="utf-8") as fh:
+        ddl_up = fh.read()
+    with open(os.path.join(db_mod.MIGRATIONS_DIR, "002_rollback.sql"), "r", encoding="utf-8") as fh:
+        ddl_down = fh.read()
+    for tbl in ("revoked_tokens", "schema_migrations", "trg_audit_logs_immutable", "audit_logs", "gis_datasets", "imported_features"):
+        assert tbl in ddl_up and tbl in ddl_down
+
+    # 3. Verify Postgres dialect SQL formatting (%s placeholders, PostGIS ST_SetSRID, bool active, rollback)
+    executed = []
+
+    class FakePgCursor:
+        def __init__(self):
+            self._rows = [{"cnt": 0, "id": 1, "username": "pgop", "role": "district_operator", "district_scope": "krishna", "is_active": True, "v": "3.4.0", "version": "001_postgis_schema"}]
+
+        def execute(self, sql, params=()):
+            assert "?" not in sql or not params, f"Unconverted '?' placeholder in Postgres query: {sql}"
+            executed.append((sql, params))
+
+        def fetchone(self):
+            last_sql = executed[-1][0].lower() if executed else ""
+            if "from revoked_tokens" in last_sql:
+                return {"hit": 1}
+            if "from gis_datasets" in last_sql and "count(" not in last_sql:
+                return {"id": "ds-pg", "provenance_json": {"districts": ["Krishna"]}}
+            return self._rows[0]
+
+        def fetchall(self):
+            return []
+
+    class FakePgConn:
+        def __init__(self):
+            self.committed = False
+            self.rolled_back = False
+
+        def cursor(self):
+            return FakePgCursor()
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+        def close(self):
+            pass
+
+    fake_pg = FakePgConn()
+    monkeypatch.setattr(db_mod, "get_connection", lambda: db_mod.UnifiedConnection(fake_pg, is_pg=True))
+
+    db_mod.db_upsert_user("pgop", "hash1234", "district_operator", "PG Op", "krishna", 1)
+    assert any("ON CONFLICT(username)" in s and "%s" in s for s, _ in executed)
+    assert any(isinstance(p[-1], bool) and p[-1] is True for s, p in executed if "INSERT INTO users" in s)
+
+    db_mod.db_revoke_token("jti-pg-1", 1900000000)
+    assert any("EXTRACT(EPOCH FROM NOW())" in s for s, _ in executed)
+    assert db_mod.db_is_token_revoked("jti-pg-1") is True
+
+    db_mod.db_save_gis_dataset(
+        dataset_id="ds-pg-1",
+        dataset_name="PG Layer",
+        source_department="APTRANSCO",
+        dataset_version="1.0",
+        layer_type="power_infrastructure",
+        crs="EPSG:4326",
+        validation_status="VALIDATED",
+        provenance={"districts": ["Krishna"]},
+        created_by="pgop",
+        features=[{"feature_id": "f1", "name": "Sub1", "layer_type": "power_infrastructure", "sector": "PWR", "district": "Krishna", "lat": 16.5, "lng": 80.6}],
+    )
+    assert any("ST_SetSRID(ST_MakePoint(%s, %s), 4326)" in s for s, _ in executed)
+    assert fake_pg.committed is True
+
+    pg_diag = db_mod.db_get_health_diagnostics()
+    assert pg_diag["database_backend"] == "postgresql+postgis"
+    assert pg_diag["postgis_version"] == "3.4.0"
+
+
 

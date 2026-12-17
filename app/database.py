@@ -1,16 +1,23 @@
 """
-DIGITWIN: Database Session & SQLite Data Layer
-Provides WAL-enabled SQLite connection management, schema migrations,
-RBAC user storage, trigger-enforced append-only audit logging, GIS dataset provenance,
-and optional SQLAlchemy ORM Base compatibility.
+DIGITWIN: Dual-Backend Database Abstraction & Migration Layer
+Supports:
+- Institutional Pilot Backend: PostgreSQL 15+ with PostGIS 3.4+ (via psycopg, configured via DATABASE_URL)
+- Development / Demo Backend: WAL-enabled SQLite3 (default local fallback when DATABASE_URL is sqlite://...)
+
+Fails closed when DATABASE_URL selects PostgreSQL and psycopg or the database server is unavailable.
+Maintains versioned schema tracking (schema_migrations), trigger-enforced append-only audit_logs,
+JTI token revocation persistence, RBAC user storage, and GIS dataset provenance consistently across both modes.
 """
 
 import json
+import logging
 import os
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.config import settings
+
+logger = logging.getLogger("digitwin.db")
 
 try:
     from sqlalchemy.orm import declarative_base
@@ -19,182 +26,289 @@ except Exception:
     declarative_base = None
     Base = None
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+    PSYCOPG_AVAILABLE = True
+except Exception:
+    psycopg = None
+    dict_row = None
+    PSYCOPG_AVAILABLE = False
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_FILE = os.getenv("SQLITE_DB_PATH", os.path.join(BASE_DIR, "digitwin.db"))
+MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations")
+
+CURRENT_SCHEMA_VERSION = "001_postgis_schema"
 
 
-def get_connection():
-    conn = sqlite3.connect(DB_FILE, check_same_thread=False, timeout=15.0)
+class UnifiedCursor:
+    """Normalizes positional parameter placeholders (? vs %s) across sqlite3 and psycopg cursors."""
+
+    def __init__(self, raw_cursor: Any, is_pg: bool):
+        self._cur = raw_cursor
+        self._is_pg = is_pg
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> "UnifiedCursor":
+        query = sql.replace("?", "%s") if (self._is_pg and params) else sql
+        self._cur.execute(query, tuple(params))
+        return self
+
+    def fetchone(self) -> Optional[Dict[str, Any]]:
+        row = self._cur.fetchone()
+        return dict(row) if row is not None else None
+
+    def fetchall(self) -> List[Dict[str, Any]]:
+        return [dict(r) for r in self._cur.fetchall()]
+
+
+class UnifiedConnection:
+    """Database connection wrapper providing uniform transaction commit/rollback and dict rows."""
+
+    def __init__(self, raw_conn: Any, is_pg: bool):
+        self.raw = raw_conn
+        self.is_pg = is_pg
+
+    def cursor(self) -> UnifiedCursor:
+        return UnifiedCursor(self.raw.cursor(), self.is_pg)
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> UnifiedCursor:
+        query = sql.replace("?", "%s") if (self.is_pg and params) else sql
+        cur = self.raw.cursor()
+        cur.execute(query, tuple(params))
+        return UnifiedCursor(cur, self.is_pg)
+
+    def commit(self) -> None:
+        self.raw.commit()
+
+    def rollback(self) -> None:
+        self.raw.rollback()
+
+    def close(self) -> None:
+        self.raw.close()
+
+
+def _active_database_url() -> str:
+    return os.getenv("DATABASE_URL", settings.DATABASE_URL).strip()
+
+
+def is_postgres_backend() -> bool:
+    url = _active_database_url().lower()
+    return url.startswith("postgresql://") or url.startswith("postgres://") or url.startswith("postgresql+psycopg://")
+
+
+def get_connection() -> UnifiedConnection:
+    """
+    Opens a transactional connection to PostgreSQL/PostGIS or SQLite WAL depending on configuration.
+    Fails closed if PostgreSQL is configured without psycopg or reachable database connectivity.
+    """
+    if is_postgres_backend():
+        if not PSYCOPG_AVAILABLE or psycopg is None:
+            raise RuntimeError("DATABASE_URL targets PostgreSQL/PostGIS, but 'psycopg' package is not installed.")
+        raw_url = _active_database_url().replace("postgresql+psycopg://", "postgresql://", 1)
+        conn = psycopg.connect(raw_url, row_factory=dict_row, connect_timeout=5)
+        return UnifiedConnection(conn, is_pg=True)
+
+    db_path = os.getenv("SQLITE_DB_PATH", DB_FILE)
+    conn = sqlite3.connect(db_path, check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA foreign_keys=ON")
     except Exception:
         pass
-    return conn
+    return UnifiedConnection(conn, is_pg=False)
 
 
-def init_db():
+def _init_postgres_schema(conn: UnifiedConnection) -> None:
+    """Applies idempotent versioned PostGIS DDL migration scripts."""
+    migration_path = os.path.join(MIGRATIONS_DIR, "001_postgis_schema.sql")
+    with open(migration_path, "r", encoding="utf-8") as fh:
+        ddl = fh.read()
+    conn.execute(ddl)
+    conn.commit()
+
+
+def _init_sqlite_schema(conn: UnifiedConnection) -> None:
+    """Initializes WAL-enabled SQLite schema with matching RBAC, revocation, GIS, and audit tables."""
+    cur = conn.cursor()
+    try:
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+    except Exception:
+        pass
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT PRIMARY KEY,
+        description TEXT NOT NULL,
+        applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sector TEXT NOT NULL,
+        lat REAL NOT NULL,
+        lng REAL NOT NULL,
+        region TEXT NOT NULL DEFAULT 'bhimavaram',
+        status TEXT NOT NULL DEFAULT 'operational',
+        operational_capacity REAL NOT NULL DEFAULT 100.0,
+        criticality INTEGER NOT NULL DEFAULT 3,
+        backup_cap_hours INTEGER NOT NULL DEFAULT 0,
+        backup_hours_left INTEGER NOT NULL DEFAULT 0,
+        repair_time_hrs INTEGER NOT NULL DEFAULT 4,
+        repair_cost INTEGER NOT NULL DEFAULT 50,
+        capacity TEXT NOT NULL,
+        downstream_benefit TEXT NOT NULL,
+        failure_reason TEXT
+    )
+    """)
+
+    cur.execute("PRAGMA table_info(assets)")
+    existing_cols = [row["name"] for row in cur.fetchall()]
+    if "region" not in existing_cols:
+        cur.execute("ALTER TABLE assets ADD COLUMN region TEXT NOT NULL DEFAULT 'bhimavaram'")
+    if "operational_capacity" not in existing_cols:
+        cur.execute("ALTER TABLE assets ADD COLUMN operational_capacity REAL NOT NULL DEFAULT 100.0")
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS dependency_edges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        from_asset_id TEXT NOT NULL,
+        to_asset_id TEXT NOT NULL,
+        dependency_type TEXT NOT NULL,
+        weight REAL NOT NULL DEFAULT 1.0
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS scenarios (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        initial_disruptions TEXT NOT NULL
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS simulation_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scenario_id TEXT NOT NULL,
+        sim_time_hour INTEGER DEFAULT 0,
+        resilience_score REAL NOT NULL,
+        operational_count INTEGER NOT NULL,
+        at_risk_count INTEGER NOT NULL,
+        disrupted_count INTEGER NOT NULL,
+        compute_time_ms REAL DEFAULT 0.0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'readonly_analyst',
+        full_name TEXT NOT NULL DEFAULT '',
+        district_scope TEXT NOT NULL DEFAULT 'all',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor_username TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        action TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT DEFAULT '',
+        outcome TEXT NOT NULL DEFAULT 'SUCCESS',
+        client_ip TEXT DEFAULT 'unknown',
+        details TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS gis_datasets (
+        id TEXT PRIMARY KEY,
+        dataset_name TEXT NOT NULL,
+        source_department TEXT NOT NULL,
+        dataset_version TEXT NOT NULL,
+        layer_type TEXT NOT NULL,
+        crs TEXT NOT NULL DEFAULT 'EPSG:4326',
+        feature_count INTEGER NOT NULL DEFAULT 0,
+        validation_status TEXT NOT NULL DEFAULT 'VALIDATED',
+        provenance_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS imported_features (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        dataset_id TEXT NOT NULL,
+        feature_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        layer_type TEXT NOT NULL,
+        sector TEXT NOT NULL,
+        district TEXT NOT NULL DEFAULT '',
+        mandal TEXT NOT NULL DEFAULT '',
+        geometry_type TEXT NOT NULL DEFAULT 'Point',
+        lat REAL NOT NULL,
+        lng REAL NOT NULL,
+        geojson_geometry TEXT NOT NULL DEFAULT '{}',
+        properties_json TEXT NOT NULL DEFAULT '{}',
+        criticality INTEGER NOT NULL DEFAULT 3,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(dataset_id) REFERENCES gis_datasets(id) ON DELETE CASCADE
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+        jti TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL,
+        revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    cur.execute("""
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+    BEFORE UPDATE ON audit_logs
+    BEGIN
+        SELECT RAISE(ABORT, 'audit_logs is append-only: UPDATE forbidden');
+    END;
+    """)
+    cur.execute("""
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+    BEFORE DELETE ON audit_logs
+    BEGIN
+        SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE forbidden');
+    END;
+    """)
+
+    cur.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version, description) VALUES (?, ?)",
+        (CURRENT_SCHEMA_VERSION, "Initial SQLite WAL parity schema with append-only audit_logs and revoked_tokens"),
+    )
+    conn.commit()
+
+
+def init_db() -> None:
     conn = get_connection()
     try:
-        cur = conn.cursor()
-        try:
-            cur.execute("PRAGMA journal_mode=WAL")
-            cur.execute("PRAGMA synchronous=NORMAL")
-        except Exception:
-            pass
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS assets (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            sector TEXT NOT NULL,
-            lat REAL NOT NULL,
-            lng REAL NOT NULL,
-            region TEXT NOT NULL DEFAULT 'bhimavaram',
-            status TEXT NOT NULL DEFAULT 'operational',
-            operational_capacity REAL NOT NULL DEFAULT 100.0,
-            criticality INTEGER NOT NULL DEFAULT 3,
-            backup_cap_hours INTEGER NOT NULL DEFAULT 0,
-            backup_hours_left INTEGER NOT NULL DEFAULT 0,
-            repair_time_hrs INTEGER NOT NULL DEFAULT 4,
-            repair_cost INTEGER NOT NULL DEFAULT 50,
-            capacity TEXT NOT NULL,
-            downstream_benefit TEXT NOT NULL,
-            failure_reason TEXT
-        )
-        """)
-
-        cur.execute("PRAGMA table_info(assets)")
-        existing_cols = [row["name"] for row in cur.fetchall()]
-        if "region" not in existing_cols:
-            cur.execute("ALTER TABLE assets ADD COLUMN region TEXT NOT NULL DEFAULT 'bhimavaram'")
-        if "operational_capacity" not in existing_cols:
-            cur.execute("ALTER TABLE assets ADD COLUMN operational_capacity REAL NOT NULL DEFAULT 100.0")
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS dependency_edges (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            from_asset_id TEXT NOT NULL,
-            to_asset_id TEXT NOT NULL,
-            dependency_type TEXT NOT NULL,
-            weight REAL NOT NULL DEFAULT 1.0
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS scenarios (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            description TEXT NOT NULL,
-            initial_disruptions TEXT NOT NULL
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS simulation_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            scenario_id TEXT NOT NULL,
-            sim_time_hour INTEGER DEFAULT 0,
-            resilience_score REAL NOT NULL,
-            operational_count INTEGER NOT NULL,
-            at_risk_count INTEGER NOT NULL,
-            disrupted_count INTEGER NOT NULL,
-            compute_time_ms REAL DEFAULT 0.0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            password_hash TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'readonly_analyst',
-            full_name TEXT NOT NULL DEFAULT '',
-            district_scope TEXT NOT NULL DEFAULT 'all',
-            is_active INTEGER NOT NULL DEFAULT 1,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS audit_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            actor_username TEXT NOT NULL,
-            actor_role TEXT NOT NULL,
-            action TEXT NOT NULL,
-            resource_type TEXT NOT NULL,
-            resource_id TEXT DEFAULT '',
-            outcome TEXT NOT NULL DEFAULT 'SUCCESS',
-            client_ip TEXT DEFAULT 'unknown',
-            details TEXT DEFAULT '',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS gis_datasets (
-            id TEXT PRIMARY KEY,
-            dataset_name TEXT NOT NULL,
-            source_department TEXT NOT NULL,
-            dataset_version TEXT NOT NULL,
-            layer_type TEXT NOT NULL,
-            crs TEXT NOT NULL DEFAULT 'EPSG:4326',
-            feature_count INTEGER NOT NULL DEFAULT 0,
-            validation_status TEXT NOT NULL DEFAULT 'VALIDATED',
-            provenance_json TEXT NOT NULL DEFAULT '{}',
-            created_by TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS imported_features (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            dataset_id TEXT NOT NULL,
-            feature_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            layer_type TEXT NOT NULL,
-            sector TEXT NOT NULL,
-            district TEXT NOT NULL DEFAULT '',
-            mandal TEXT NOT NULL DEFAULT '',
-            geometry_type TEXT NOT NULL DEFAULT 'Point',
-            lat REAL NOT NULL,
-            lng REAL NOT NULL,
-            geojson_geometry TEXT NOT NULL DEFAULT '{}',
-            properties_json TEXT NOT NULL DEFAULT '{}',
-            criticality INTEGER NOT NULL DEFAULT 3,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(dataset_id) REFERENCES gis_datasets(id) ON DELETE CASCADE
-        )
-        """)
-
-        cur.execute("""
-        CREATE TABLE IF NOT EXISTS revoked_tokens (
-            jti TEXT PRIMARY KEY,
-            expires_at INTEGER NOT NULL,
-            revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        # Enforce append-only SQLite protection on audit_logs against SQL UPDATE/DELETE mutations
-        cur.execute("""
-        CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
-        BEFORE UPDATE ON audit_logs
-        BEGIN
-            SELECT RAISE(ABORT, 'audit_logs is append-only: UPDATE forbidden');
-        END;
-        """)
-        cur.execute("""
-        CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
-        BEFORE DELETE ON audit_logs
-        BEGIN
-            SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE forbidden');
-        END;
-        """)
-
-        conn.commit()
+        if conn.is_pg:
+            _init_postgres_schema(conn)
+        else:
+            _init_sqlite_schema(conn)
     except Exception:
         conn.rollback()
         raise
@@ -205,7 +319,11 @@ def init_db():
 def db_get_all_assets(sector: Optional[str] = None, region: Optional[str] = None) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        query = "SELECT * FROM assets WHERE 1=1"
+        query = (
+            "SELECT id, name, sector, lat, lng, region, status, operational_capacity, criticality, "
+            "backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit, failure_reason "
+            "FROM assets WHERE 1=1"
+        )
         params: List[Any] = []
         if sector and sector.upper() != "ALL":
             query += " AND sector = ?"
@@ -213,8 +331,7 @@ def db_get_all_assets(sector: Optional[str] = None, region: Optional[str] = None
         if region and region.lower() != "all":
             query += " AND region = ?"
             params.append(region.lower())
-        rows = conn.execute(query, tuple(params)).fetchall()
-        return [dict(r) for r in rows]
+        return conn.execute(query, params).fetchall()
     finally:
         conn.close()
 
@@ -222,8 +339,12 @@ def db_get_all_assets(sector: Optional[str] = None, region: Optional[str] = None
 def db_get_asset(asset_id: str) -> Optional[Dict[str, Any]]:
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
-        return dict(row) if row else None
+        return conn.execute(
+            "SELECT id, name, sector, lat, lng, region, status, operational_capacity, criticality, "
+            "backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit, failure_reason "
+            "FROM assets WHERE id = ?",
+            (asset_id,),
+        ).fetchone()
     finally:
         conn.close()
 
@@ -267,8 +388,7 @@ def db_update_asset(
 def db_get_all_edges() -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        rows = conn.execute("SELECT from_asset_id, to_asset_id, dependency_type, weight FROM dependency_edges").fetchall()
-        return [dict(r) for r in rows]
+        return conn.execute("SELECT from_asset_id, to_asset_id, dependency_type, weight FROM dependency_edges").fetchall()
     finally:
         conn.close()
 
@@ -276,10 +396,13 @@ def db_get_all_edges() -> List[Dict[str, Any]]:
 def db_get_all_scenarios() -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM scenarios").fetchall()]
+        rows = conn.execute("SELECT * FROM scenarios").fetchall()
         for r in rows:
+            raw = r.get("initial_disruptions")
+            if isinstance(raw, list):
+                continue
             try:
-                r["initial_disruptions"] = json.loads(r["initial_disruptions"])
+                r["initial_disruptions"] = json.loads(raw or "[]")
             except Exception:
                 r["initial_disruptions"] = []
         return rows
@@ -293,44 +416,59 @@ def db_get_scenario(scenario_id: str) -> Optional[Dict[str, Any]]:
         row = conn.execute("SELECT * FROM scenarios WHERE id = ?", (scenario_id,)).fetchone()
         if not row:
             return None
-        res = dict(row)
-        try:
-            res["initial_disruptions"] = json.loads(res["initial_disruptions"])
-        except Exception:
-            res["initial_disruptions"] = []
-        return res
+        raw = row.get("initial_disruptions")
+        if not isinstance(raw, list):
+            try:
+                row["initial_disruptions"] = json.loads(raw or "[]")
+            except Exception:
+                row["initial_disruptions"] = []
+        return row
     finally:
         conn.close()
 
 
-def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], scenarios: List[Dict[str, Any]]):
+def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], scenarios: List[Dict[str, Any]]) -> None:
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT count(*) as cnt FROM assets")
-        if cur.fetchone()["cnt"] == 0:
+        asset_cnt = cur.execute("SELECT count(*) as cnt FROM assets").fetchone()["cnt"]
+        if asset_cnt == 0:
             for a in assets:
-                cur.execute(
-                    """
-                    INSERT OR REPLACE INTO assets
-                    (id, name, sector, lat, lng, region, status, operational_capacity, criticality, backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        a["id"], a["name"], a["sector"], a["lat"], a["lng"],
-                        a.get("region", "bhimavaram"),
-                        a.get("status", "operational"),
-                        float(a.get("operational_capacity", 100.0)),
-                        a["criticality"], a.get("backup_cap_hours", 0), a.get("backup_hours_left", 0),
-                        a.get("repair_time_hrs", 4), a.get("repair_cost", 50),
-                        a.get("capacity", "Nominal"), a.get("downstream_benefit", "General Service"),
-                    ),
+                params = (
+                    a["id"], a["name"], a["sector"], float(a["lat"]), float(a["lng"]),
+                    a.get("region", "bhimavaram"),
+                    a.get("status", "operational"),
+                    float(a.get("operational_capacity", 100.0)),
+                    int(a["criticality"]), int(a.get("backup_cap_hours", 0)), int(a.get("backup_hours_left", 0)),
+                    int(a.get("repair_time_hrs", 4)), int(a.get("repair_cost", 50)),
+                    a.get("capacity", "Nominal"), a.get("downstream_benefit", "General Service"),
                 )
+                if conn.is_pg:
+                    cur.execute(
+                        """
+                        INSERT INTO assets
+                        (id, name, sector, lat, lng, region, status, operational_capacity, criticality,
+                         backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit, geom)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326))
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        params + (float(a["lng"]), float(a["lat"])),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT OR REPLACE INTO assets
+                        (id, name, sector, lat, lng, region, status, operational_capacity, criticality,
+                         backup_cap_hours, backup_hours_left, repair_time_hrs, repair_cost, capacity, downstream_benefit)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        params,
+                    )
 
-        cur.execute("SELECT count(*) as cnt FROM dependency_edges")
-        edge_cnt = cur.fetchone()["cnt"]
-        cur.execute("SELECT count(*) as cnt FROM dependency_edges WHERE from_asset_id='trn-2' AND to_asset_id='trn-3'")
-        has_legacy_cycle = cur.fetchone()["cnt"] > 0
+        edge_cnt = cur.execute("SELECT count(*) as cnt FROM dependency_edges").fetchone()["cnt"]
+        has_legacy_cycle = cur.execute(
+            "SELECT count(*) as cnt FROM dependency_edges WHERE from_asset_id='trn-2' AND to_asset_id='trn-3'"
+        ).fetchone()["cnt"] > 0
         if edge_cnt == 0 or has_legacy_cycle:
             if has_legacy_cycle:
                 cur.execute("DELETE FROM dependency_edges")
@@ -338,20 +476,31 @@ def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], 
                 from_id = e.get("from_asset_id") or e.get("from")
                 to_id = e.get("to_asset_id") or e.get("to")
                 dep_type = e.get("dependency_type") or e.get("type", "primary_feed")
-                weight = e.get("weight", 1.0)
+                weight = float(e.get("weight", 1.0))
                 if from_id and to_id:
-                    cur.execute(
-                        "INSERT INTO dependency_edges (from_asset_id, to_asset_id, dependency_type, weight) VALUES (?, ?, ?, ?)",
-                        (from_id, to_id, dep_type, weight),
+                    sql_edge = (
+                        "INSERT INTO dependency_edges (from_asset_id, to_asset_id, dependency_type, weight) "
+                        "VALUES (?, ?, ?, ?)" + (" ON CONFLICT DO NOTHING" if conn.is_pg else "")
                     )
+                    cur.execute(sql_edge, (from_id, to_id, dep_type, weight))
 
-        cur.execute("SELECT count(*) as cnt FROM scenarios")
-        if cur.fetchone()["cnt"] == 0:
+        scen_cnt = cur.execute("SELECT count(*) as cnt FROM scenarios").fetchone()["cnt"]
+        if scen_cnt == 0:
             for s in scenarios:
-                cur.execute(
-                    "INSERT OR REPLACE INTO scenarios (id, name, description, initial_disruptions) VALUES (?, ?, ?, ?)",
-                    (s["id"], s["name"], s["description"], json.dumps(s["initial_disruptions"])),
-                )
+                if conn.is_pg:
+                    cur.execute(
+                        """
+                        INSERT INTO scenarios (id, name, description, initial_disruptions)
+                        VALUES (?, ?, ?, ?::jsonb)
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        (s["id"], s["name"], s["description"], json.dumps(s["initial_disruptions"])),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO scenarios (id, name, description, initial_disruptions) VALUES (?, ?, ?, ?)",
+                        (s["id"], s["name"], s["description"], json.dumps(s["initial_disruptions"])),
+                    )
 
         conn.commit()
     except Exception:
@@ -433,8 +582,7 @@ def db_get_audit_logs(
             params.append(actor)
         query += " ORDER BY id DESC LIMIT ?"
         params.append(max(1, min(500, int(limit))))
-        rows = conn.execute(query, tuple(params)).fetchall()
-        return [dict(r) for r in rows]
+        return conn.execute(query, params).fetchall()
     finally:
         conn.close()
 
@@ -442,8 +590,7 @@ def db_get_audit_logs(
 def db_get_user(username: str) -> Optional[Dict[str, Any]]:
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-        return dict(row) if row else None
+        return conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
     finally:
         conn.close()
 
@@ -458,6 +605,7 @@ def db_upsert_user(
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
+        active_val: Any = bool(is_active) if conn.is_pg else int(is_active)
         conn.execute(
             """
             INSERT INTO users (username, password_hash, role, full_name, district_scope, is_active)
@@ -469,7 +617,7 @@ def db_upsert_user(
                 district_scope = excluded.district_scope,
                 is_active = excluded.is_active
             """,
-            (username, password_hash, role, full_name, district_scope, is_active),
+            (username, password_hash, role, full_name, district_scope, active_val),
         )
         conn.commit()
     except Exception:
@@ -485,10 +633,9 @@ def db_upsert_user(
 def db_list_users() -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        rows = conn.execute(
+        return conn.execute(
             "SELECT id, username, role, full_name, district_scope, is_active, created_at FROM users ORDER BY id ASC"
         ).fetchall()
-        return [dict(r) for r in rows]
     finally:
         conn.close()
 
@@ -533,49 +680,75 @@ def db_save_gis_dataset(
 ) -> Dict[str, Any]:
     conn = get_connection()
     try:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO gis_datasets
-            (id, dataset_name, source_department, dataset_version, layer_type, crs, feature_count, validation_status, provenance_json, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                dataset_id,
-                dataset_name,
-                source_department,
-                dataset_version,
-                layer_type,
-                crs,
-                len(features),
-                validation_status,
-                json.dumps(provenance),
-                created_by,
-            ),
-        )
-        conn.execute("DELETE FROM imported_features WHERE dataset_id = ?", (dataset_id,))
-        for feat in features:
+        if conn.is_pg:
             conn.execute(
                 """
-                INSERT INTO imported_features
-                (dataset_id, feature_id, name, layer_type, sector, district, mandal, geometry_type, lat, lng, geojson_geometry, properties_json, criticality)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO gis_datasets
+                (id, dataset_name, source_department, dataset_version, layer_type, crs, feature_count, validation_status, provenance_json, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
+                ON CONFLICT (id) DO UPDATE SET
+                    dataset_name = excluded.dataset_name,
+                    source_department = excluded.source_department,
+                    dataset_version = excluded.dataset_version,
+                    layer_type = excluded.layer_type,
+                    crs = excluded.crs,
+                    feature_count = excluded.feature_count,
+                    validation_status = excluded.validation_status,
+                    provenance_json = excluded.provenance_json,
+                    created_by = excluded.created_by
                 """,
                 (
-                    dataset_id,
-                    feat["feature_id"],
-                    feat["name"],
-                    feat["layer_type"],
-                    feat["sector"],
-                    feat.get("district", ""),
-                    feat.get("mandal", ""),
-                    feat.get("geometry_type", "Point"),
-                    feat["lat"],
-                    feat["lng"],
-                    json.dumps(feat.get("geojson_geometry", {})),
-                    json.dumps(feat.get("properties", {})),
-                    int(feat.get("criticality", 3)),
+                    dataset_id, dataset_name, source_department, dataset_version,
+                    layer_type, crs, len(features), validation_status, json.dumps(provenance), created_by,
                 ),
             )
+        else:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO gis_datasets
+                (id, dataset_name, source_department, dataset_version, layer_type, crs, feature_count, validation_status, provenance_json, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dataset_id, dataset_name, source_department, dataset_version,
+                    layer_type, crs, len(features), validation_status, json.dumps(provenance), created_by,
+                ),
+            )
+
+        conn.execute("DELETE FROM imported_features WHERE dataset_id = ?", (dataset_id,))
+        for feat in features:
+            geom_json = json.dumps(feat.get("geojson_geometry", {}))
+            props_json = json.dumps(feat.get("properties", {}))
+            if conn.is_pg:
+                conn.execute(
+                    """
+                    INSERT INTO imported_features
+                    (dataset_id, feature_id, name, layer_type, sector, district, mandal, geometry_type,
+                     lat, lng, geojson_geometry, geom, properties_json, criticality)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                            ST_SetSRID(ST_MakePoint(?, ?), 4326), ?::jsonb, ?)
+                    """,
+                    (
+                        dataset_id, feat["feature_id"], feat["name"], feat["layer_type"], feat["sector"],
+                        feat.get("district", ""), feat.get("mandal", ""), feat.get("geometry_type", "Point"),
+                        float(feat["lat"]), float(feat["lng"]), geom_json,
+                        float(feat["lng"]), float(feat["lat"]), props_json, int(feat.get("criticality", 3)),
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO imported_features
+                    (dataset_id, feature_id, name, layer_type, sector, district, mandal, geometry_type,
+                     lat, lng, geojson_geometry, properties_json, criticality)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        dataset_id, feat["feature_id"], feat["name"], feat["layer_type"], feat["sector"],
+                        feat.get("district", ""), feat.get("mandal", ""), feat.get("geometry_type", "Point"),
+                        float(feat["lat"]), float(feat["lng"]), geom_json, props_json, int(feat.get("criticality", 3)),
+                    ),
+                )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -599,15 +772,16 @@ def db_list_gis_datasets() -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
         rows = conn.execute("SELECT * FROM gis_datasets ORDER BY created_at DESC").fetchall()
-        result = []
-        for r in rows:
-            item = dict(r)
-            try:
-                item["provenance"] = json.loads(item.pop("provenance_json", "{}") or "{}")
-            except Exception:
-                item["provenance"] = {}
-            result.append(item)
-        return result
+        for item in rows:
+            raw = item.pop("provenance_json", "{}")
+            if isinstance(raw, dict):
+                item["provenance"] = raw
+            else:
+                try:
+                    item["provenance"] = json.loads(raw or "{}")
+                except Exception:
+                    item["provenance"] = {}
+        return rows
     finally:
         conn.close()
 
@@ -619,7 +793,11 @@ def db_get_imported_features(
 ) -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
-        query = "SELECT * FROM imported_features WHERE 1=1"
+        query = (
+            "SELECT id, dataset_id, feature_id, name, layer_type, sector, district, mandal, "
+            "geometry_type, lat, lng, geojson_geometry, properties_json, criticality, created_at "
+            "FROM imported_features WHERE 1=1"
+        )
         params: List[Any] = []
         if dataset_id:
             query += " AND dataset_id = ?"
@@ -630,15 +808,13 @@ def db_get_imported_features(
         if district:
             query += " AND LOWER(district) = ?"
             params.append(district.lower())
-        rows = conn.execute(query, tuple(params)).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["geojson_geometry"] = json.loads(d.get("geojson_geometry") or "{}")
-            d["properties"] = json.loads(d.get("properties_json") or "{}")
-            d.pop("properties_json", None)
-            out.append(d)
-        return out
+        rows = conn.execute(query, params).fetchall()
+        for d in rows:
+            g_raw = d.get("geojson_geometry") or "{}"
+            d["geojson_geometry"] = g_raw if isinstance(g_raw, dict) else json.loads(g_raw)
+            p_raw = d.pop("properties_json", "{}") or "{}"
+            d["properties"] = p_raw if isinstance(p_raw, dict) else json.loads(p_raw)
+        return rows
     finally:
         conn.close()
 
@@ -646,14 +822,31 @@ def db_get_imported_features(
 def db_get_health_diagnostics() -> Dict[str, Any]:
     conn = get_connection()
     try:
-        journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
-        assets_cnt = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-        edges_cnt = conn.execute("SELECT COUNT(*) FROM dependency_edges").fetchone()[0]
-        audit_cnt = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
-        gis_cnt = conn.execute("SELECT COUNT(*) FROM gis_datasets").fetchone()[0]
+        assets_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM assets").fetchone()["cnt"]
+        edges_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM dependency_edges").fetchone()["cnt"]
+        audit_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM audit_logs").fetchone()["cnt"]
+        gis_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM gis_datasets").fetchone()["cnt"]
+        mig_row = conn.execute("SELECT version FROM schema_migrations ORDER BY applied_at DESC LIMIT 1").fetchone()
+        schema_ver = mig_row["version"] if mig_row else "unknown"
+
+        if conn.is_pg:
+            pgis_row = conn.execute("SELECT PostGIS_Lib_Version() AS v").fetchone()
+            return {
+                "database_backend": "postgresql+postgis",
+                "postgis_version": pgis_row["v"] if pgis_row else "unknown",
+                "schema_version": schema_ver,
+                "assets_seeded": assets_cnt,
+                "edges_seeded": edges_cnt,
+                "audit_events": audit_cnt,
+                "gis_datasets": gis_cnt,
+            }
+
+        journal = conn.execute("PRAGMA journal_mode").fetchone()
+        journal_val = next(iter(journal.values()), "unknown") if journal else "unknown"
         return {
             "database_backend": "sqlite3",
-            "journal_mode": str(journal).lower(),
+            "journal_mode": str(journal_val).lower(),
+            "schema_version": schema_ver,
             "assets_seeded": assets_cnt,
             "edges_seeded": edges_cnt,
             "audit_events": audit_cnt,
@@ -666,11 +859,18 @@ def db_get_health_diagnostics() -> Dict[str, Any]:
 def db_revoke_token(jti: str, expires_at: int) -> None:
     conn = get_connection()
     try:
-        conn.execute("DELETE FROM revoked_tokens WHERE expires_at < strftime('%s', 'now')")
-        conn.execute(
-            "INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
-            (jti, int(expires_at)),
-        )
+        if conn.is_pg:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < CAST(EXTRACT(EPOCH FROM NOW()) AS BIGINT)")
+            conn.execute(
+                "INSERT INTO revoked_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT (jti) DO NOTHING",
+                (jti, int(expires_at)),
+            )
+        else:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < strftime('%s', 'now')")
+            conn.execute(
+                "INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
+                (jti, int(expires_at)),
+            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -684,7 +884,7 @@ def db_is_token_revoked(jti: str) -> bool:
         return False
     conn = get_connection()
     try:
-        row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+        row = conn.execute("SELECT 1 AS hit FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
         return row is not None
     finally:
         conn.close()

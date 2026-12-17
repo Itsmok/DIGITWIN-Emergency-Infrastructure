@@ -3,6 +3,12 @@
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version VARCHAR(32) PRIMARY KEY,
+    description VARCHAR(240) NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS assets (
     id VARCHAR(64) PRIMARY KEY,
     name VARCHAR(160) NOT NULL,
@@ -115,6 +121,7 @@ CREATE TABLE IF NOT EXISTS imported_features (
     geometry_type VARCHAR(32) NOT NULL DEFAULT 'Point',
     lat DOUBLE PRECISION NOT NULL,
     lng DOUBLE PRECISION NOT NULL,
+    geojson_geometry TEXT NOT NULL DEFAULT '{}',
     geom GEOMETRY(Geometry, 4326) NOT NULL,
     properties_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     criticality INTEGER NOT NULL DEFAULT 3,
@@ -123,3 +130,26 @@ CREATE TABLE IF NOT EXISTS imported_features (
 
 CREATE INDEX IF NOT EXISTS idx_imported_features_geom ON imported_features USING GIST (geom);
 CREATE INDEX IF NOT EXISTS idx_imported_features_district ON imported_features (LOWER(district), layer_type);
+
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti VARCHAR(64) PRIMARY KEY,
+    expires_at BIGINT NOT NULL,
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Enforce append-only protection on audit_logs against SQL UPDATE/DELETE mutations
+CREATE OR REPLACE FUNCTION prevent_audit_mutation()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'audit_logs is append-only: % forbidden', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_logs_immutable ON audit_logs;
+CREATE TRIGGER trg_audit_logs_immutable
+    BEFORE UPDATE OR DELETE ON audit_logs
+    FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
+
+INSERT INTO schema_migrations (version, description)
+VALUES ('001_postgis_schema', 'Initial PostGIS spatial, RBAC, revoked_tokens, and append-only audit_logs schema')
+ON CONFLICT (version) DO NOTHING;
