@@ -50,8 +50,12 @@ class UnifiedCursor:
         self._is_pg = is_pg
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> "UnifiedCursor":
-        query = sql.replace("?", "%s") if (self._is_pg and params) else sql
-        self._cur.execute(query, tuple(params))
+        if params:
+            query = sql.replace("?", "%s") if self._is_pg else sql
+            self._cur.execute(query, tuple(params))
+        else:
+            # Pass raw unparameterized SQL without an empty tuple so psycopg does not scan '%' in DDL/triggers
+            self._cur.execute(sql)
         return self
 
     def fetchone(self) -> Optional[Dict[str, Any]]:
@@ -73,9 +77,13 @@ class UnifiedConnection:
         return UnifiedCursor(self.raw.cursor(), self.is_pg)
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> UnifiedCursor:
-        query = sql.replace("?", "%s") if (self.is_pg and params) else sql
         cur = self.raw.cursor()
-        cur.execute(query, tuple(params))
+        if params:
+            query = sql.replace("?", "%s") if self.is_pg else sql
+            cur.execute(query, tuple(params))
+        else:
+            # Pass raw unparameterized SQL without an empty tuple so psycopg does not scan '%' in DDL/triggers
+            cur.execute(sql)
         return UnifiedCursor(cur, self.is_pg)
 
     def commit(self) -> None:
@@ -121,10 +129,11 @@ def get_connection() -> UnifiedConnection:
 
 
 def _init_postgres_schema(conn: UnifiedConnection) -> None:
-    """Applies idempotent versioned PostGIS DDL migration scripts."""
+    """Applies idempotent versioned PostGIS DDL migration scripts under an advisory lock for multi-worker safety."""
     migration_path = os.path.join(MIGRATIONS_DIR, "001_postgis_schema.sql")
     with open(migration_path, "r", encoding="utf-8") as fh:
         ddl = fh.read()
+    conn.execute("SELECT pg_advisory_xact_lock(884201)")
     conn.execute(ddl)
     conn.commit()
 
@@ -431,6 +440,8 @@ def db_seed_if_empty(assets: List[Dict[str, Any]], edges: List[Dict[str, Any]], 
     conn = get_connection()
     try:
         cur = conn.cursor()
+        if conn.is_pg:
+            cur.execute("SELECT pg_advisory_xact_lock(884202)")
         asset_cnt = cur.execute("SELECT count(*) as cnt FROM assets").fetchone()["cnt"]
         if asset_cnt == 0:
             for a in assets:
@@ -717,24 +728,43 @@ def db_save_gis_dataset(
 
         conn.execute("DELETE FROM imported_features WHERE dataset_id = ?", (dataset_id,))
         for feat in features:
-            geom_json = json.dumps(feat.get("geojson_geometry", {}))
+            raw_geom = feat.get("geojson_geometry", {})
+            geom_json = json.dumps(raw_geom)
             props_json = json.dumps(feat.get("properties", {}))
             if conn.is_pg:
-                conn.execute(
-                    """
-                    INSERT INTO imported_features
-                    (dataset_id, feature_id, name, layer_type, sector, district, mandal, geometry_type,
-                     lat, lng, geojson_geometry, geom, properties_json, criticality)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                            ST_SetSRID(ST_MakePoint(?, ?), 4326), ?::jsonb, ?)
-                    """,
-                    (
-                        dataset_id, feat["feature_id"], feat["name"], feat["layer_type"], feat["sector"],
-                        feat.get("district", ""), feat.get("mandal", ""), feat.get("geometry_type", "Point"),
-                        float(feat["lat"]), float(feat["lng"]), geom_json,
-                        float(feat["lng"]), float(feat["lat"]), props_json, int(feat.get("criticality", 3)),
-                    ),
-                )
+                has_geojson_coords = isinstance(raw_geom, dict) and bool(raw_geom.get("type")) and bool(raw_geom.get("coordinates"))
+                if has_geojson_coords:
+                    conn.execute(
+                        """
+                        INSERT INTO imported_features
+                        (dataset_id, feature_id, name, layer_type, sector, district, mandal, geometry_type,
+                         lat, lng, geojson_geometry, geom, properties_json, criticality)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ST_SetSRID(ST_GeomFromGeoJSON(?), 4326), ?::jsonb, ?)
+                        """,
+                        (
+                            dataset_id, feat["feature_id"], feat["name"], feat["layer_type"], feat["sector"],
+                            feat.get("district", ""), feat.get("mandal", ""), feat.get("geometry_type", "Point"),
+                            float(feat["lat"]), float(feat["lng"]), geom_json,
+                            geom_json, props_json, int(feat.get("criticality", 3)),
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO imported_features
+                        (dataset_id, feature_id, name, layer_type, sector, district, mandal, geometry_type,
+                         lat, lng, geojson_geometry, geom, properties_json, criticality)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ST_SetSRID(ST_MakePoint(?, ?), 4326), ?::jsonb, ?)
+                        """,
+                        (
+                            dataset_id, feat["feature_id"], feat["name"], feat["layer_type"], feat["sector"],
+                            feat.get("district", ""), feat.get("mandal", ""), feat.get("geometry_type", "Point"),
+                            float(feat["lat"]), float(feat["lng"]), geom_json,
+                            float(feat["lng"]), float(feat["lat"]), props_json, int(feat.get("criticality", 3)),
+                        ),
+                    )
             else:
                 conn.execute(
                     """

@@ -1151,4 +1151,48 @@ def test_phase1b_workflow_and_live_verifier_contracts():
     assert '"Polygon"' in vs and "198.51.100.77" in vs
 
 
+def test_unified_postgres_unparameterized_ddl_skips_placeholder_tuple():
+    """Regression test: unparameterized PostgreSQL DDL with '%' (e.g. RAISE EXCEPTION) must execute without params tuple."""
+    from app.database import UnifiedConnection, _init_postgres_schema
+
+    calls = []
+
+    class _FakePgCursor:
+        def execute(self, sql, *args):
+            calls.append((sql, args))
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _FakePgRawConn:
+        def cursor(self):
+            return _FakePgCursor()
+
+        def commit(self):
+            calls.append(("COMMIT", ()))
+
+        def rollback(self):
+            calls.append(("ROLLBACK", ()))
+
+        def close(self):
+            pass
+
+    conn = UnifiedConnection(_FakePgRawConn(), is_pg=True)
+    _init_postgres_schema(conn)
+
+    assert len(calls) == 3
+    assert "pg_advisory_xact_lock" in calls[0][0] and calls[0][1] == ()
+    assert "% forbidden" in calls[1][0] and calls[1][1] == ()  # No params tuple passed to raw cursor.execute!
+    assert calls[2][0] == "COMMIT"
+
+    # Parameterized PostgreSQL queries still translate '?' to '%s' and forward params tuple
+    conn.execute("SELECT * FROM users WHERE username = ?", ("admin",))
+    assert calls[-1][0] == "SELECT * FROM users WHERE username = %s"
+    assert calls[-1][1] == (("admin",),)
+
+
+
 
