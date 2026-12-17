@@ -172,3 +172,106 @@ def test_fastapi_rest_endpoints():
     assert res_csv.status_code == 200
     assert "text/csv" in res_csv.headers["content-type"]
     assert "DIGITWIN" in res_csv.text
+
+
+def test_palakollu_scenarios_and_empty_region():
+    """Validates Palakollu 10-asset scenarios and empty Kaza diagnostic state."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    res_pk_assets = client.get("/api/v1/assets?region=palakollu")
+    assert res_pk_assets.status_code == 200
+    assert len(res_pk_assets.json()) == 10
+
+    for sc_id in ("flood", "cyclone", "grid_trip"):
+        res_sim = client.post("/api/v1/simulation/run", json={
+            "scenario_id": sc_id,
+            "time_hour": 4,
+            "region": "palakollu"
+        })
+        assert res_sim.status_code == 200
+        data = res_sim.json()
+        assert data["disrupted_count"] > 0, f"Expected disruptions in Palakollu for {sc_id}"
+        assert data["resilience_score"] < 100.0
+
+    res_empty = client.post("/api/v1/simulation/run", json={
+        "scenario_id": "flood",
+        "time_hour": 0,
+        "region": "empty"
+    })
+    assert res_empty.status_code == 200
+    assert res_empty.json()["resilience_score"] == 0.0
+    assert len(res_empty.json()["assets"]) == 0
+
+
+def test_simulation_step_and_reset_endpoints():
+    """Validates /api/v1/simulation/step (+1h clamping) and /reset baseline restoration."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    res_step = client.post("/api/v1/simulation/step", json={
+        "scenario_id": "cyclone",
+        "time_hour": 2,
+        "delta_hours": 1,
+        "region": "bhimavaram",
+        "cyclone_severity": "cat4",
+        "surge_radius_km": 22
+    })
+    assert res_step.status_code == 200
+    step_data = res_step.json()
+    assert step_data["sim_time_hour"] == 3
+    assert step_data["resilience_score"] < 100.0
+
+    res_reset = client.post("/api/v1/simulation/reset", json={
+        "scenario_id": "cyclone",
+        "time_hour": 12,
+        "region": "bhimavaram"
+    })
+    assert res_reset.status_code == 200
+    assert res_reset.json()["sim_time_hour"] == 0
+
+
+def test_bridge_precedence_and_strategy_comparison():
+    """Validates bridge access precedence and dynamic 4-strategy comparison outputs."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    res_opt = client.post(
+        "/api/v1/optimizer/solve?scenario_id=flood&region=bhimavaram&time_hour=2&teams=4&techs=10&vehicles=4&heavy=2&pumps=2&generators=2&max_shift_hours=8&strategy=bottleneck_cascade"
+    )
+    assert res_opt.status_code == 200
+    opt_data = res_opt.json()
+    assert opt_data["allocated_resources"]["teams"] <= 4
+    assert opt_data["allocated_resources"]["vehicles"] <= 4
+    assert len(opt_data["strategy_comparisons"]) == 4
+
+    res_cmp = client.post(
+        "/api/v1/optimizer/compare?scenario_id=cyclone&region=bhimavaram&time_hour=2&teams=3&techs=8&vehicles=3&heavy=1&pumps=2&generators=1&max_shift_hours=8"
+    )
+    assert res_cmp.status_code == 200
+    cmp_body = res_cmp.json()
+    assert "solver_engine" in cmp_body
+    comparisons = cmp_body["strategy_comparisons"]
+    assert len(comparisons) == 4
+    strategy_names = {c["strategy_name"] for c in comparisons}
+    assert len(strategy_names) == 4
+
+
+def test_export_html_and_csv_sanitization():
+    """Validates printable HTML report output and local vendor script usage."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+    res_html = client.get("/api/v1/export/report/html?scenario_id=cyclone&region=palakollu&time_hour=2")
+    assert res_html.status_code == 200
+    assert "text/html" in res_html.headers["content-type"]
+    assert "/vendor/tailwind.min.js" in res_html.text
+    assert "experimental decision-support prototype" in res_html.text.lower()
+

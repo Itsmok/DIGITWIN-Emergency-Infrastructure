@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Digi Twin | API Documentation & Architecture</title>
+  <meta name="description" content="Digi Twin REST API and Mathematical Architecture Reference - PS-19">
+  <script src="vendor/tailwind.min.js"></script>
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="bg-[#0a0f1d] text-slate-100 font-sans min-h-full flex flex-col">
+
+  <!-- TOP COMMAND BAR -->
+  <header class="h-16 bg-[#070b14] border-b border-white/10 px-6 flex items-center justify-between shrink-0 sticky top-0 z-30">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-600 to-blue-500 flex items-center justify-center shadow-md shadow-cyan-500/20 font-mono font-bold text-lg text-white">
+        DT
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="font-extrabold text-white text-base tracking-tight">DIGI<span class="text-cyan-400">TWIN</span> API DOCS</span>
+          <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">OPENAPI 3.0 SPEC</span>
+        </div>
+        <div class="text-[11px] text-slate-400">Emergency Infrastructure Decision Support Platform • PS-19</div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-3">
+      <a href="index.html" class="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition flex items-center gap-1.5 shadow">
+        <span>&larr; Back to Dashboard</span>
+      </a>
+    </div>
+  </header>
+
+  <!-- CONTENT CONTAINER -->
+  <main class="flex-1 max-w-5xl w-full mx-auto p-6 md:p-8 space-y-8">
+
+    <!-- ARCHITECTURE DUAL-MODE BANNER -->
+    <div class="p-6 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h1 class="text-xl font-extrabold text-white">Dual-Mode Engine Architecture</h1>
+        <span class="text-xs font-mono px-2.5 py-1 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">PRODUCTION VERIFIED</span>
+      </div>
+      <p class="text-xs text-slate-300 leading-relaxed">
+        Digi Twin is engineered with a dual-execution architecture. The system operates as a full-stack Python/FastAPI microservice when run locally with <code class="text-cyan-400 font-mono bg-slate-950 px-1.5 py-0.5 rounded">python main.py</code>, while maintaining complete autonomous offline resilience via an in-browser deterministic simulation engine when deployed to static CDNs (Netlify / GitHub Pages).
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+        <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <strong class="text-sm font-bold text-white flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+              Mode 1: Cloud Python / FastAPI
+            </strong>
+            <span class="text-[10px] font-mono text-emerald-400">Local / Cloud Host</span>
+          </div>
+          <p class="text-xs text-slate-400 leading-relaxed">
+            Runs <code class="text-slate-200 font-mono">Uvicorn</code> on port 8000. Powers real-time NetworkX multi-sector cascade simulations, Google OR-Tools Mixed-Integer Programming (SCIP/CBC Branch & Bound), and SQLite spatial persistence.
+          </p>
+          <div class="text-[11px] font-mono text-slate-500">Command: <code class="text-cyan-300">python main.py</code></div>
+        </div>
+
+        <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+          <div class="flex items-center justify-between">
+            <strong class="text-sm font-bold text-white flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-cyan-500"></span>
+              Mode 2: Static Edge (Netlify CDN)
+            </strong>
+            <span class="text-[10px] font-mono text-cyan-400">Zero Server Dependency</span>
+          </div>
+          <p class="text-xs text-slate-400 leading-relaxed">
+            Zero-latency static edge client. Executes deterministic time-aware BFS cascade algorithms, greedy MIP priority heuristic matrix, Leaflet GIS mapping, and client-side Blob CSV report generation.
+          </p>
+          <div class="text-[11px] font-mono text-slate-500">Hosting: <code class="text-cyan-300">Netlify / GitHub Pages / Vercel</code></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- REST API ENDPOINT SPECIFICATION -->
+    <div class="space-y-4">
+      <div>
+        <div class="text-xs font-mono text-cyan-400 font-bold uppercase tracking-wider mb-1">REST API Specification</div>
+        <h2 class="text-lg font-bold text-white">Backend Endpoints (Available in Python FastAPI Mode)</h2>
+        <p class="text-xs text-slate-400">All routes prefixed with <code class="text-slate-200 font-mono">/api/v1</code>. Client automatically falls back to internal simulation engine when backend is unavailable.</p>
+      </div>
+
+      <!-- ENDPOINT 1 -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
+            <span class="font-bold text-white">/api/v1/simulation/run</span>
+          </div>
+          <span class="text-[11px] text-slate-400 font-mono">Cascade Simulation</span>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <p class="text-slate-300">Executes multi-sector directed graph failure propagation using NetworkX. Accounts for initial hazard impact, emergency battery/generator reserve countdowns, and upstream feeder dependencies.</p>
+          <div class="space-y-1">
+            <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Request Body (JSON):</div>
+            <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-x-auto">{
+  "scenario_id": "flood" | "cyclone" | "grid_trip" | "normal",
+  "region": "bhimavaram" | "palakollu" | "empty",
+  "time_hour": 0, // 0 to 24 hours
+  "manual_fault_ids": ["pwr-1"], // Optional operator-injected trips
+  "repaired_ids": ["pwr-2"],     // Optional restored assets
+  "cyclone_severity": "cat4",    // Optional: "cat1" | "cat3" | "cat4"
+  "surge_radius_km": 18          // Optional coastal surge radius (km)
+}</pre>
+          </div>
+          <div class="space-y-1">
+            <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Response (200 OK):</div>
+            <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto">{
+  "scenario_name": "Severe Flood + Submergence",
+  "sim_time_hour": 2,
+  "resilience_score": 64.9,
+  "operational_count": 14,
+  "at_risk_count": 2,
+  "disrupted_count": 6,
+  "compute_time_ms": 1.42,
+  "assets": [ ... ], // Region assets (22 Bhimavaram / 10 Palakollu)
+  "edges": [ ... ]   // Region dependency & access edges
+}</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 2 -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
+            <span class="font-bold text-white">/api/v1/optimizer/solve</span>
+          </div>
+          <span class="text-[11px] text-purple-400 font-mono">Google OR-Tools MIP / Heuristic Fallback</span>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <p class="text-slate-300">Solves the optimal recovery action dispatch plan using Google OR-Tools SCIP/CBC Mixed-Integer Programming (or the transparent weighted greedy heuristic fallback if native OR-Tools DLLs are restricted). Enforces crew, vehicle, equipment, max shift window, and bridge-access precedence constraints.</p>
+          <div class="space-y-1">
+            <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Query Parameters:</div>
+            <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-x-auto">scenario_id=flood&region=bhimavaram&time_hour=2&teams=6&techs=12&vehicles=4&heavy=2&pumps=3&generators=2&max_shift_hours=8&strategy=bottleneck_cascade</pre>
+          </div>
+          <div class="space-y-1">
+            <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Restoration Score Formulation:</div>
+            <div class="p-2.5 rounded-lg bg-slate-950 font-mono text-xs text-amber-300 border border-slate-800">
+              Score = (Criticality &times; 15) + (Downstream Beneficiaries &times; 20) + (&sum; Downstream Dependents Criticality &times; 6)
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 2B: SIMULATION STEP & RESET + COMPARE + EXPORT -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
+            <span class="font-bold text-white">/api/v1/simulation/step &amp; /reset • /optimizer/compare</span>
+          </div>
+          <span class="text-[11px] text-cyan-400 font-mono">Time-Step &amp; Strategy Matrix</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs text-slate-300">
+          <p><code class="text-cyan-300 font-mono">POST /api/v1/simulation/step</code> advances <code class="font-mono">time_hour</code> up to T+24h. <code class="text-cyan-300 font-mono">POST /api/v1/simulation/reset</code> restores the T+0h baseline.</p>
+          <p><code class="text-cyan-300 font-mono">POST /api/v1/optimizer/compare</code> evaluates all 4 recovery policies (<code class="font-mono">bottleneck_cascade</code>, <code class="font-mono">life_safety</code>, <code class="font-mono">rapid_feasibility</code>, <code class="font-mono">balanced</code>) against current resource availability.</p>
+          <p><code class="text-cyan-300 font-mono">GET /api/v1/export/report/csv</code> and <code class="text-cyan-300 font-mono">GET /api/v1/export/report/html</code> export APSDMA-labelled assessment reports.</p>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 3 -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">GET</span>
+            <span class="font-bold text-white">/api/v1/assets?region=bhimavaram|palakollu</span>
+          </div>
+          <span class="text-[11px] text-slate-400 font-mono">Asset Inventory</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs">
+          <p class="text-slate-300">Returns simulated municipal infrastructure assets across Power (PWR), Water (WTR), Healthcare (MED), Telecom (TEL), and Transport (TRN) — 22 assets for Bhimavaram and 10 assets for Palakollu — with geospatial coordinates, criticality, and repair parameters.</p>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 4 -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
+            <span class="font-bold text-white">/api/v1/assets/{asset_id}/fault</span>
+          </div>
+          <span class="text-[11px] text-rose-400 font-mono">Fault Injection</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs">
+          <p class="text-slate-300">Simulates manual hazard trip or physical feeder severing on target asset. Propagates cascading outage across downstream network.</p>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 5 -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
+            <span class="font-bold text-white">/api/v1/assets/{asset_id}/repair</span>
+          </div>
+          <span class="text-[11px] text-emerald-400 font-mono">Simulate Restoration</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs">
+          <p class="text-slate-300">Dispatches repair crew to restore target asset. Re-energizes downstream feeders, replenishes backup fuel, and lifts downstream facilities out of outage state.</p>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="h-12 bg-[#070b14] border-t border-white/5 px-6 flex items-center justify-between text-xs text-slate-500 font-mono shrink-0">
+    <div>Digi Twin Platform v1.0 • PS-19 • Code Flayer 2.0</div>
+    <div>Vishnu Institute of Technology</div>
+  </footer>
+
+</body>
+</html>

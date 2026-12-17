@@ -10,7 +10,13 @@ Serves:
 
 import os
 import sys
+import logging
 from contextlib import asynccontextmanager
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -19,7 +25,11 @@ from fastapi.responses import FileResponse
 from app.config import settings
 from app.database import init_db, db_seed_if_empty
 from app.seed_data import SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS
+from app.core.optimizer import ORTOOLS_AVAILABLE
 from app.routers import assets, simulation, optimizer, export
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("digitwin")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -27,9 +37,9 @@ async def lifespan(app: FastAPI):
     try:
         init_db()
         db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
-        print("DIGITWIN Engine initialized: Database and demonstration assets ready.")
+        logger.info("DIGITWIN Engine initialized: Database and demonstration assets ready.")
     except Exception as e:
-        print(f"Warning during startup database initialization: {e}")
+        logger.warning("Database initialization warning: %s", e)
     yield
 
 # Initialize FastAPI application
@@ -64,7 +74,8 @@ def health_check():
         "status": "healthy",
         "service": "DIGITWIN Emergency Infrastructure Engine",
         "version": settings.VERSION,
-        "mode": "FastAPI Microservice"
+        "mode": "FastAPI Microservice",
+        "ortools_available": ORTOOLS_AVAILABLE,
     }
 
 # Static file serving: Check if static/ exists, otherwise serve root

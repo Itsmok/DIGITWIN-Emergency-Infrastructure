@@ -10,18 +10,18 @@ class AssetBase(BaseModel):
     id: str
     name: str
     sector: str
-    lat: float
-    lng: float
+    lat: float = Field(ge=-90.0, le=90.0)
+    lng: float = Field(ge=-180.0, le=180.0)
     region: str = "bhimavaram"
     status: str = "operational"  # operational, degraded, at_risk, disrupted
     operational_capacity: float = Field(default=100.0, ge=0.0, le=100.0)
     criticality: int = Field(default=3, ge=1, le=5)
-    backup_cap_hours: int = 0
-    backup_hours_left: int = 0
-    repair_time_hrs: int = 4
-    repair_cost: int = 50
-    capacity: str
-    downstream_benefit: str
+    backup_cap_hours: int = Field(default=0, ge=0)
+    backup_hours_left: int = Field(default=0, ge=0)
+    repair_time_hrs: int = Field(default=4, ge=1)
+    repair_cost: int = Field(default=50, ge=0)
+    capacity: str = "Emergency Facility"
+    downstream_benefit: str = "Public Service"
     failure_reason: Optional[str] = None
 
 class AssetOut(AssetBase):
@@ -43,12 +43,17 @@ class ScenarioOut(BaseModel):
 class SimulationRequest(BaseModel):
     scenario_id: str = "flood"
     region: Optional[str] = "bhimavaram"
-    time_hour: int = 0
+    time_hour: int = Field(default=0, ge=0, le=24)
     manual_fault_id: Optional[str] = None
     manual_fault_ids: Optional[List[str]] = None
     repaired_ids: Optional[List[str]] = None
+    custom_incidents: Optional[List[AssetBase]] = None
     cyclone_severity: Optional[str] = "cat4"  # cat1, cat3, cat4
-    surge_radius_km: Optional[float] = 12.0
+    surge_radius_km: Optional[float] = Field(default=12.0, ge=0.0, le=100.0)
+
+
+class StepRequest(SimulationRequest):
+    delta_hours: int = Field(default=1, ge=1, le=24)
 
 class SimulationResponse(BaseModel):
     scenario_name: str

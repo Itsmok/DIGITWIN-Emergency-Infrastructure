@@ -4,25 +4,97 @@ Implements topological cascade simulation across Power, Water, Healthcare,
 Telecom, and Transport networks using NetworkX.
 
 Features:
-- Time-aware cascading failure propagation (T+0h to T+12h)
-- Dual-feed redundancy and multi-criteria degradation modeling
+- Shared region- and hazard-aware shock initializer (Bhimavaram & Palakollu)
+- Time-aware cascading failure propagation (T+0h to T+24h)
+- Dual-feed redundancy and partial operational degradation modeling
+- Separation of physical utility feeds vs transport crew-access constraints
 - Backup diesel generator and BESS battery exhaustion curves
-- Continuous weighted resilience scoring
-- Cycle detection and loop prevention
+- Continuous criticality-weighted resilience scoring
 """
 
 import time
 import networkx as nx
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional
+
+ACCESS_DEPENDENCY_MARKERS = ("access", "ambulance", "repair crew")
+
+
+def is_access_edge(dependency_type: Optional[str]) -> bool:
+    """Returns True if an edge models physical road/crew/ambulance access rather than utility flow."""
+    dep_lower = (dependency_type or "").lower()
+    return any(marker in dep_lower for marker in ACCESS_DEPENDENCY_MARKERS)
+
+
+def resolve_scenario_disruptions(
+    scenario_id: str,
+    region: Optional[str] = "bhimavaram",
+    default_disruptions: Optional[List[str]] = None,
+    cyclone_severity: Optional[str] = "cat4",
+    surge_radius_km: Optional[float] = 12.0,
+) -> List[str]:
+    """
+    Resolves initial hazard-impacted asset IDs consistently for the active
+    scenario, geographic region, cyclone intensity, and storm surge reach.
+    """
+    reg = (region or "bhimavaram").lower()
+    scen = (scenario_id or "flood").lower()
+    sev = (cyclone_severity or "cat4").lower()
+    surge = float(surge_radius_km if surge_radius_km is not None else 12.0)
+
+    if reg == "empty":
+        return []
+
+    if scen == "normal":
+        return []
+
+    if reg == "palakollu":
+        if scen == "flood":
+            return ["pwr-pk-1", "wtr-pk-1"]
+        if scen == "cyclone":
+            if sev == "cat1":
+                shocks = ["tel-pk-2", "trn-pk-1"]
+            elif sev == "cat3":
+                shocks = ["pwr-pk-2", "tel-pk-2"]
+            else:  # cat4
+                shocks = ["pwr-pk-2", "tel-pk-2", "trn-pk-2"]
+            if surge >= 18.0 and "wtr-pk-1" not in shocks:
+                shocks.append("wtr-pk-1")
+            return shocks
+        if scen == "grid_trip":
+            return ["pwr-pk-1"]
+        return []
+
+    # Default: Bhimavaram Central District (or "all")
+    if scen == "flood":
+        return ["pwr-1", "wtr-1", "wtr-5"]
+    if scen == "cyclone":
+        if sev == "cat1":
+            shocks = ["tel-3", "trn-2"]
+        elif sev == "cat3":
+            shocks = ["pwr-2", "tel-1"]
+        else:  # cat4
+            shocks = ["pwr-2", "tel-1", "trn-3"]
+        if surge >= 18.0:
+            for extra in ("pwr-5", "wtr-3"):
+                if extra not in shocks:
+                    shocks.append(extra)
+        return shocks
+    if scen == "grid_trip":
+        return ["pwr-3"]
+
+    return list(default_disruptions or [])
+
 
 class CascadeSimulationEngine:
+    """Directed infrastructure network simulator powered by NetworkX."""
+
     def __init__(self, assets: List[Dict[str, Any]], edges: List[Dict[str, Any]]):
         self.raw_assets = {a["id"]: dict(a) for a in assets}
         self.raw_edges = edges
         self.graph = nx.DiGraph()
         self._build_graph()
 
-    def _build_graph(self):
+    def _build_graph(self) -> None:
         """Constructs the directed dependency graph."""
         self.graph.clear()
         for a_id, a in self.raw_assets.items():
@@ -45,8 +117,10 @@ class CascadeSimulationEngine:
     ) -> Dict[str, Any]:
         """
         Executes time-aware cascading failure propagation across the multi-sector graph.
+        Uses bounded fixed-point iteration to prevent infinite loops on cycles.
         """
         start_time = time.perf_counter()
+        clamped_hour = max(0, min(24, int(time_hour)))
 
         manual_fault_set = set(manual_fault_ids or [])
         repaired_set = set(repaired_ids or [])
@@ -59,6 +133,7 @@ class CascadeSimulationEngine:
             self.graph.nodes[node]["backup_hours_left"] = cap_hours
             self.graph.nodes[node]["failure_reason"] = None
             self.graph.nodes[node]["dependency_chain"] = []
+            self.graph.nodes[node]["access_blocked_by"] = []
 
         # 2. Apply initial hazard shocks & manual faults (unless explicitly repaired)
         active_initial_shocks = (set(initial_disrupted_ids) | manual_fault_set) - repaired_set
@@ -68,10 +143,13 @@ class CascadeSimulationEngine:
                 self.graph.nodes[node_id]["status"] = "disrupted"
                 self.graph.nodes[node_id]["operational_capacity"] = 0.0
                 self.graph.nodes[node_id]["backup_hours_left"] = 0
-                self.graph.nodes[node_id]["failure_reason"] = "Direct Hazard Shock / Physical Damage"
+                is_manual = node_id in manual_fault_set and node_id not in set(initial_disrupted_ids)
+                self.graph.nodes[node_id]["failure_reason"] = (
+                    "Manual Operator Fault Injection" if is_manual else "Direct Hazard Shock / Physical Damage"
+                )
                 self.graph.nodes[node_id]["dependency_chain"] = [node_id]
 
-        # 3. Iterative topological cascade loop
+        # 3. Iterative topological cascade propagation loop (bounded against cycles)
         changed = True
         iterations = 0
         max_iterations = 30
@@ -81,76 +159,115 @@ class CascadeSimulationEngine:
             iterations += 1
 
             for node in self.graph.nodes:
-                # If already completely disrupted by initial shock, skip
                 if node in active_initial_shocks:
                     continue
 
-                # Inspect incoming suppliers (predecessors in directed dependency graph)
                 predecessors = list(self.graph.predecessors(node))
                 if not predecessors:
-                    continue  # Independent root feeder node
+                    continue
 
-                # Classify predecessor states
-                disrupted_preds = [p for p in predecessors if self.graph.nodes[p]["status"] == "disrupted"]
-                degraded_preds = [p for p in predecessors if self.graph.nodes[p]["status"] in ("at_risk", "degraded")]
-                operational_preds = [p for p in predecessors if self.graph.nodes[p]["status"] == "operational"]
+                # Separate utility feeders from road/bridge access links
+                utility_preds = [
+                    p for p in predecessors
+                    if not is_access_edge(self.graph.edges[p, node].get("dependency_type"))
+                ]
+                access_preds = [
+                    p for p in predecessors
+                    if is_access_edge(self.graph.edges[p, node].get("dependency_type"))
+                ]
 
-                total_preds = len(predecessors)
+                disrupted_access = [p for p in access_preds if self.graph.nodes[p]["status"] == "disrupted"]
+                if disrupted_access:
+                    self.graph.nodes[node]["access_blocked_by"] = disrupted_access
+
+                # Classify utility predecessor states
+                disrupted_util = [p for p in utility_preds if self.graph.nodes[p]["status"] == "disrupted"]
+                degraded_util = [p for p in utility_preds if self.graph.nodes[p]["status"] in ("at_risk", "degraded")]
+                operational_util = [p for p in utility_preds if self.graph.nodes[p]["status"] == "operational"]
+
                 backup_cap = int(self.graph.nodes[node].get("backup_cap_hours", 0))
-                hours_left = max(0, backup_cap - time_hour)
+                hours_left = max(0, backup_cap - clamped_hour)
                 self.graph.nodes[node]["backup_hours_left"] = hours_left
 
-                # Check if this node has redundancy (e.g. primary + auxiliary feeder)
-                has_redundancy = total_preds > 1 and len(operational_preds) > 0
+                # Explicit operator repair restores utility on emergency auxiliary / bypass unless still unpowered
+                has_redundancy = len(utility_preds) > 1 and len(operational_util) > 0
 
-                if disrupted_preds:
-                    pred_names = [self.graph.nodes[p].get("name", p) for p in disrupted_preds]
-                    chain = list(set([p for p in disrupted_preds] + [c for p in disrupted_preds for c in self.graph.nodes[p].get("dependency_chain", [])]))
+                if disrupted_util:
+                    pred_names = [self.graph.nodes[p].get("name", p) for p in disrupted_util]
+                    chain = list(set(
+                        disrupted_util +
+                        [c for p in disrupted_util for c in self.graph.nodes[p].get("dependency_chain", [])]
+                    ))
 
                     if has_redundancy:
-                        # Redundant feed active: partial degradation
                         if self.graph.nodes[node]["status"] != "degraded":
                             self.graph.nodes[node]["status"] = "degraded"
                             self.graph.nodes[node]["operational_capacity"] = 65.0
-                            self.graph.nodes[node]["failure_reason"] = f"Redundant operation: lost feed from {pred_names[0]}; operating on secondary supply"
+                            self.graph.nodes[node]["failure_reason"] = (
+                                f"Redundant operation: lost feed from {pred_names[0]}; operating on secondary supply"
+                            )
+                            self.graph.nodes[node]["dependency_chain"] = chain
+                            changed = True
+                    elif hours_left > 0:
+                        if self.graph.nodes[node]["status"] != "at_risk":
+                            self.graph.nodes[node]["status"] = "at_risk"
+                            self.graph.nodes[node]["operational_capacity"] = 50.0
+                            self.graph.nodes[node]["failure_reason"] = (
+                                f"Running on backup reserve ({hours_left}h left); lost upstream {', '.join(pred_names[:2])}"
+                            )
+                            self.graph.nodes[node]["dependency_chain"] = chain
+                            changed = True
+                    elif node in repaired_set:
+                        # Repaired downstream unit running on emergency bypass while upstream repairs proceed
+                        if self.graph.nodes[node]["status"] != "degraded":
+                            self.graph.nodes[node]["status"] = "degraded"
+                            self.graph.nodes[node]["operational_capacity"] = 75.0
+                            self.graph.nodes[node]["failure_reason"] = (
+                                f"Emergency bypass active post-repair; upstream {', '.join(pred_names[:2])} still offline"
+                            )
                             self.graph.nodes[node]["dependency_chain"] = chain
                             changed = True
                     else:
-                        # All primary feeds disrupted
-                        if hours_left > 0:
-                            # Operating on internal battery / emergency generator
-                            if self.graph.nodes[node]["status"] != "at_risk":
-                                self.graph.nodes[node]["status"] = "at_risk"
-                                self.graph.nodes[node]["operational_capacity"] = 50.0
-                                self.graph.nodes[node]["failure_reason"] = f"Running on backup reserve ({hours_left}h left); lost upstream {', '.join(pred_names[:2])}"
-                                self.graph.nodes[node]["dependency_chain"] = chain
-                                changed = True
-                        else:
-                            # Backup exhausted -> Complete outage
-                            if self.graph.nodes[node]["status"] != "disrupted":
-                                self.graph.nodes[node]["status"] = "disrupted"
-                                self.graph.nodes[node]["operational_capacity"] = 0.0
-                                self.graph.nodes[node]["failure_reason"] = f"Cascading outage: lost upstream {', '.join(pred_names[:2])} (backup depleted)"
-                                self.graph.nodes[node]["dependency_chain"] = chain
-                                changed = True
+                        if self.graph.nodes[node]["status"] != "disrupted":
+                            self.graph.nodes[node]["status"] = "disrupted"
+                            self.graph.nodes[node]["operational_capacity"] = 0.0
+                            self.graph.nodes[node]["failure_reason"] = (
+                                f"Cascading outage: lost upstream {', '.join(pred_names[:2])} (backup depleted)"
+                            )
+                            self.graph.nodes[node]["dependency_chain"] = chain
+                            changed = True
 
-                elif degraded_preds and not disrupted_preds:
-                    # Upstream suppliers are degraded -> minor throughput reduction
+                elif degraded_util:
                     if self.graph.nodes[node]["status"] not in ("at_risk", "disrupted", "degraded"):
                         self.graph.nodes[node]["status"] = "degraded"
                         self.graph.nodes[node]["operational_capacity"] = 80.0
                         self.graph.nodes[node]["failure_reason"] = "Sub-optimal upstream pressure / voltage degradation"
                         changed = True
 
+                elif disrupted_access:
+                    # Only transport / ambulance access impeded, utility power/water still nominal
+                    bridge_names = [self.graph.nodes[p].get("name", p) for p in disrupted_access]
+                    if self.graph.nodes[node]["status"] not in ("at_risk", "disrupted", "degraded"):
+                        self.graph.nodes[node]["status"] = "degraded"
+                        self.graph.nodes[node]["operational_capacity"] = 85.0
+                        self.graph.nodes[node]["failure_reason"] = (
+                            f"Logistics / Crew Access Restricted: {bridge_names[0]} blocked"
+                        )
+                        self.graph.nodes[node]["dependency_chain"] = disrupted_access
+                        changed = True
+
         compute_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         # 4. Continuous Weighted Resilience Calculation
         total_weight = sum(self.graph.nodes[n].get("criticality", 3) for n in self.graph.nodes)
-        weighted_health = sum(
-            self.graph.nodes[n].get("criticality", 3) * (self.graph.nodes[n].get("operational_capacity", 100.0) / 100.0)
-            for n in self.graph.nodes
-        )
-        resilience = round((weighted_health / max(1, total_weight)) * 100, 1)
+        if total_weight == 0:
+            resilience = 0.0
+        else:
+            weighted_health = sum(
+                self.graph.nodes[n].get("criticality", 3) * (self.graph.nodes[n].get("operational_capacity", 100.0) / 100.0)
+                for n in self.graph.nodes
+            )
+            resilience = round((weighted_health / total_weight) * 100, 1)
 
         operational_cnt = sum(1 for n in self.graph.nodes if self.graph.nodes[n]["status"] == "operational")
         at_risk_cnt = sum(1 for n in self.graph.nodes if self.graph.nodes[n]["status"] in ("at_risk", "degraded"))

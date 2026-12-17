@@ -44,12 +44,18 @@ DIGITWIN-Emergency-Infrastructure/
 │   └── styles.css              # Cyber-tactical command center CSS & animations
 ├── js/                         # Client-Side Application Core
 │   └── app.js                  # Master client-side state orchestrator (dual-mode: API + local fallback)
+├── vendor/                     # Local offline-safe Tailwind, Leaflet, Chart.js, Lucide bundles
 ├── index.html                  # Primary Single-Page Application interface
+├── docs.html                   # Architecture & REST API reference page
+├── _redirects                  # Static edge /docs route rewrites
 │
-└── static/                     # Synchronized static mirror served by FastAPI
+└── static/                     # Synchronized static mirror served cleanly on static hosts or FastAPI
     ├── index.html
+    ├── docs.html
+    ├── _redirects
     ├── css/
     │   └── styles.css
+    ├── vendor/
     └── js/
         └── app.js
 ```

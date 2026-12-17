@@ -14,7 +14,8 @@ from app.config import settings
 # SQLAlchemy declarative base for ORM compatibility
 Base = declarative_base()
 
-DB_FILE = os.getenv("SQLITE_DB_PATH", "digitwin.db")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_FILE = os.getenv("SQLITE_DB_PATH", os.path.join(BASE_DIR, "digitwin.db"))
 
 def get_connection():
     conn = sqlite3.connect(DB_FILE, check_same_thread=False)

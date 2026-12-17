@@ -102,23 +102,26 @@
             <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Request Body (JSON):</div>
             <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-x-auto">{
   "scenario_id": "flood" | "cyclone" | "grid_trip" | "normal",
-  "time_hour": 0, // 0 to 12 hours
+  "region": "bhimavaram" | "palakollu" | "empty",
+  "time_hour": 0, // 0 to 24 hours
   "manual_fault_ids": ["pwr-1"], // Optional operator-injected trips
-  "repaired_ids": ["pwr-2"]      // Optional restored assets
+  "repaired_ids": ["pwr-2"],     // Optional restored assets
+  "cyclone_severity": "cat4",    // Optional: "cat1" | "cat3" | "cat4"
+  "surge_radius_km": 18          // Optional coastal surge radius (km)
 }</pre>
           </div>
           <div class="space-y-1">
             <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Response (200 OK):</div>
             <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto">{
-  "scenario_name": "Riverine Flood",
+  "scenario_name": "Severe Flood + Submergence",
   "sim_time_hour": 2,
   "resilience_score": 64.9,
   "operational_count": 14,
   "at_risk_count": 2,
   "disrupted_count": 6,
   "compute_time_ms": 1.42,
-  "assets": [ ... ], // 22 assets with updated status
-  "edges": [ ... ]   // 26 dependency edges
+  "assets": [ ... ], // Region assets (22 Bhimavaram / 10 Palakollu)
+  "edges": [ ... ]   // Region dependency & access edges
 }</pre>
           </div>
         </div>
@@ -131,13 +134,13 @@
             <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
             <span class="font-bold text-white">/api/v1/optimizer/solve</span>
           </div>
-          <span class="text-[11px] text-purple-400 font-mono">Google OR-Tools MIP Solver</span>
+          <span class="text-[11px] text-purple-400 font-mono">Google OR-Tools MIP / Heuristic Fallback</span>
         </div>
         <div class="p-4 space-y-3 text-xs">
-          <p class="text-slate-300">Solves the optimal recovery action dispatch plan using Google OR-Tools SCIP/CBC Branch & Bound Mixed-Integer Linear Programming. Maximizes overall network restoration score under crew budget and repair effort constraints.</p>
+          <p class="text-slate-300">Solves the optimal recovery action dispatch plan using Google OR-Tools SCIP/CBC Mixed-Integer Programming (or the transparent weighted greedy heuristic fallback if native OR-Tools DLLs are restricted). Enforces crew, vehicle, equipment, max shift window, and bridge-access precedence constraints.</p>
           <div class="space-y-1">
             <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Query Parameters:</div>
-            <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-x-auto">scenario_id=flood&time_hour=2&budget=500&fault_ids=&repaired_ids=</pre>
+            <pre class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[11px] text-cyan-300 overflow-x-auto">scenario_id=flood&region=bhimavaram&time_hour=2&teams=6&techs=12&vehicles=4&heavy=2&pumps=3&generators=2&max_shift_hours=8&strategy=bottleneck_cascade</pre>
           </div>
           <div class="space-y-1">
             <div class="font-mono text-[11px] text-slate-400 font-bold uppercase">Restoration Score Formulation:</div>
@@ -148,17 +151,33 @@
         </div>
       </div>
 
+      <!-- ENDPOINT 2B: SIMULATION STEP & RESET + COMPARE + EXPORT -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 font-bold">POST</span>
+            <span class="font-bold text-white">/api/v1/simulation/step &amp; /reset • /optimizer/compare</span>
+          </div>
+          <span class="text-[11px] text-cyan-400 font-mono">Time-Step &amp; Strategy Matrix</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs text-slate-300">
+          <p><code class="text-cyan-300 font-mono">POST /api/v1/simulation/step</code> advances <code class="font-mono">time_hour</code> up to T+24h. <code class="text-cyan-300 font-mono">POST /api/v1/simulation/reset</code> restores the T+0h baseline.</p>
+          <p><code class="text-cyan-300 font-mono">POST /api/v1/optimizer/compare</code> evaluates all 4 recovery policies (<code class="font-mono">bottleneck_cascade</code>, <code class="font-mono">life_safety</code>, <code class="font-mono">rapid_feasibility</code>, <code class="font-mono">balanced</code>) against current resource availability.</p>
+          <p><code class="text-cyan-300 font-mono">GET /api/v1/export/report/csv</code> and <code class="text-cyan-300 font-mono">GET /api/v1/export/report/html</code> export APSDMA-labelled assessment reports.</p>
+        </div>
+      </div>
+
       <!-- ENDPOINT 3 -->
       <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
         <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
           <div class="flex items-center gap-2.5 font-mono text-xs">
             <span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">GET</span>
-            <span class="font-bold text-white">/api/v1/assets</span>
+            <span class="font-bold text-white">/api/v1/assets?region=bhimavaram|palakollu</span>
           </div>
           <span class="text-[11px] text-slate-400 font-mono">Asset Inventory</span>
         </div>
         <div class="p-4 space-y-2 text-xs">
-          <p class="text-slate-300">Returns all 22 municipal infrastructure assets across Power (PWR), Water (WTR), Healthcare (MED), Telecom (TEL), and Transport (TRN) with geospatial coordinates, criticality, and repair parameters.</p>
+          <p class="text-slate-300">Returns simulated municipal infrastructure assets across Power (PWR), Water (WTR), Healthcare (MED), Telecom (TEL), and Transport (TRN) — 22 assets for Bhimavaram and 10 assets for Palakollu — with geospatial coordinates, criticality, and repair parameters.</p>
         </div>
       </div>
 

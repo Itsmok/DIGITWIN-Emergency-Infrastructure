@@ -244,18 +244,18 @@ Configured specifically for Andhra Pradesh coastal hazard assessments:
 | `POST` | `/api/v1/assets/{id}/repair` | Path: `id` | Clear damage and restore asset to 100% capacity. |
 | `GET` | `/api/v1/simulation/scenarios`| None | List available hazard scenarios (Flood, Cyclone, Grid Trip, Baseline). |
 | `POST` | `/api/v1/simulation/run` | `{ scenario_id, region, time_hour, cyclone_severity, surge_radius_km }` | Execute NetworkX cascade simulation. |
-| `POST` | `/api/v1/simulation/step` | `{ delta_hours: 1 }` | Advance disaster clock by 1 hour and deplete batteries. |
-| `POST` | `/api/v1/simulation/reset`| None | Restore 100% operational baseline across all sectors. |
-| `POST` | `/api/v1/optimizer/solve` | `{ resources: {...}, strategy: "balanced" }` | Run Google OR-Tools MIP recovery dispatcher. |
-| `POST` | `/api/v1/optimizer/compare`| `{ resources: {...} }` | Generate trade-off comparison matrix across all 4 strategies. |
-| `GET` | `/api/v1/export/report/csv` | `?scenario_id=flood&region=bhimavaram` | Download complete damage & restoration data as CSV. |
-| `GET` | `/api/v1/export/report/html`| `?scenario_id=flood&region=bhimavaram` | View printable executive disaster assessment report. |
+| `POST` | `/api/v1/simulation/step` | `{ scenario_id, region, time_hour, delta_hours: 1 }` | Advance disaster clock by 1 hour and deplete backups. |
+| `POST` | `/api/v1/simulation/reset`| `{ scenario_id, region }` | Restore T+0h baseline across active region. |
+| `POST` | `/api/v1/optimizer/solve` | Query: `scenario_id`, `region`, `teams`, `techs`, `vehicles`, `heavy`, `pumps`, `generators`, `max_shift_hours`, `strategy` | Run OR-Tools MIP (or transparent heuristic fallback) dispatcher. |
+| `POST` | `/api/v1/optimizer/compare`| Query: `scenario_id`, `region`, `teams`, `techs`, `vehicles`, `heavy`, `pumps`, `generators`, `max_shift_hours` | Generate trade-off comparison matrix across all 4 strategies. |
+| `GET` | `/api/v1/export/report/csv` | `?scenario_id=flood&region=bhimavaram&time_hour=2` | Download complete damage & restoration data as CSV. |
+| `GET` | `/api/v1/export/report/html`| `?scenario_id=flood&region=bhimavaram&time_hour=2` | View printable executive disaster assessment report. |
 
 ---
 
 ## 7. Automated Testing Suite
 
-The codebase includes automated tests validating GIS mapping, regional filtering, cascade propagation, OR-Tools optimization, and REST API health.
+The codebase includes 11 automated tests validating GIS mapping, regional filtering, cascade propagation, OR-Tools/heuristic optimization, export sanitization, and REST API health.
 
 Run the test suite:
 ```bash
@@ -267,9 +267,13 @@ pytest tests/test_digitwin.py -v
 - `test_regional_filtering_isolation`: Validates that Bhimavaram and Palakollu asset sets remain strictly isolated.
 - `test_flood_scenario_cascade_propagation`: Confirms that flood inundation of Substation Alpha drops system resilience below 100% and triggers downstream water/hospital cascades.
 - `test_simulation_reset_restores_baseline`: Verifies resetting restores 100% resilience and clears all fault flags.
-- `test_recovery_optimizer_resource_constraints`: Tests that Google OR-Tools never allocates more teams or equipment than configured in resource limits.
+- `test_recovery_optimizer_resource_constraints`: Tests that the optimizer never allocates more teams or equipment than configured in resource limits.
 - `test_cyclone_scenario_and_bridge_access`: Tests high-wind damage and arterial bridge debris blockage.
-- `test_fastapi_rest_endpoints`: Tests HTTP responses for `/api/health`, `/api/v1/assets`, and `/api/v1/simulation/run`.
+- `test_fastapi_rest_endpoints`: Tests HTTP responses for `/api/health`, `/api/v1/assets`, `/api/v1/simulation/run`, `/api/v1/optimizer/solve`, and CSV export.
+- `test_palakollu_scenarios_and_empty_region`: Validates all Palakollu scenarios (Flood, Cyclone, Grid Trip) and empty Kaza diagnostic state (`0.0%` resilience).
+- `test_simulation_step_and_reset_endpoints`: Tests `/api/v1/simulation/step` (+1h progression) and `/api/v1/simulation/reset`.
+- `test_bridge_precedence_and_strategy_comparison`: Tests bridge precedence constraints and dynamic 4-strategy comparison metrics.
+- `test_export_html_and_csv_sanitization`: Tests printable HTML assessment output using offline `/vendor/tailwind.min.js` and APSDMA disclaimers.
 
 ---
 

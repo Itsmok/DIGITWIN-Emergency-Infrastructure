@@ -4,25 +4,20 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Digi Twin | Emergency Infrastructure Decision Support</title>
-  <meta name="description" content="Digi Twin: Complete Multi-Sector Emergency Infrastructure Decision Support Platform - Code Flayer 2.0, Team 18, PS-19">
+  <meta name="description" content="Digi Twin: Complete Multi-Sector Emergency Infrastructure Decision Support Platform - APSDMA Technical Evaluation Prototype">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070b14'/%3E%3Cpath d='M10 34h12l6-14 8 24 6-14h12' fill='none' stroke='%2322d3ee' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-
-  <!-- Leaflet CSS & JS (GIS Infrastructure Map) -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-
-  <!-- Chart.js (Simulation Analytics) -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Local Production Vendor Bundles (Offline-Safe & Zero Tracking Warnings) -->
+  <script src="vendor/tailwind.min.js"></script>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/chartjs/chart.umd.min.js"></script>
+  <script src="vendor/lucide/lucide.min.js"></script>
 
   <!-- Custom Stylesheet -->
   <link rel="stylesheet" href="css/styles.css">
 </head>
-<body class="h-full bg-[#0a0f1d] text-slate-100 flex flex-col font-sans select-none overflow-hidden">
+<body class="h-full bg-[#0a0f1d] text-slate-100 flex flex-col font-sans overflow-hidden">
 
   <!-- INTRO ANIMATION -->
   <div id="introSplash" class="fixed inset-0 z-[9999] bg-[#03060a] flex items-center justify-center transition-opacity duration-500">
@@ -156,11 +151,27 @@
 
         <!-- API Docs Link -->
         <a href="/docs" target="_blank" class="hidden xl:flex items-center gap-1 text-[11px] text-cyan-400 hover:underline">
-          <span>Swagger API</span> &rarr;
+          <span>API Docs</span> &rarr;
         </a>
       </div>
 
     </header>
+
+    <!-- MOBILE SCENARIO & TIME CONTROL STRIP (< md screens) -->
+    <div class="flex md:hidden items-center justify-between gap-2 bg-[#070b14] border-b border-white/10 px-3 py-1.5 text-xs shrink-0 z-20">
+      <select id="selectScenarioPresetMobile" onchange="setDisasterScenario(this.value)" class="flex-1 min-w-0 bg-slate-950 text-cyan-300 text-[11px] font-semibold rounded-lg px-2 py-1 border border-slate-700 focus:outline-none">
+        <option value="flood">Flood + Substation Alpha</option>
+        <option value="cyclone">Cat-4 Coastal Cyclone</option>
+        <option value="grid_trip">Baseload Plant Trip</option>
+        <option value="normal">Baseline Normal (100%)</option>
+      </select>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button onclick="togglePlaySimulation()" id="btnPlaySimMobile" class="px-2 py-1 rounded bg-cyan-500 text-slate-950 font-bold text-[11px]">Play</button>
+        <button onclick="stepTime(1)" class="px-2 py-1 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[11px]">+1h</button>
+        <span id="currentSimTimeDisplayMobile" class="font-mono text-[11px] font-bold text-amber-400">T+0h</span>
+        <button onclick="resetSimulation()" class="p-1 rounded bg-slate-800 text-slate-300 border border-slate-700" title="Reset"><i data-lucide="rotate-ccw" class="w-3 h-3"></i></button>
+      </div>
+    </div>
 
   <!-- 2. MAIN APP WORKSPACE -->
   <div class="flex-1 flex overflow-hidden">
@@ -215,7 +226,7 @@
 
         <button data-tab="assets" class="nav-tab-btn w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-slate-900/60 transition text-left">
           <i data-lucide="database" class="w-4 h-4"></i>
-          <span>Asset Inventory (22)</span>
+          <span>Asset Inventory (<span id="sidebarAssetCount">22</span>)</span>
         </button>
       </nav>
 
@@ -240,14 +251,15 @@
           </span>
         </div>
         <div class="hidden lg:flex items-center gap-3 text-[11px] text-slate-400 font-mono">
-          <span>Backend Solver: <strong class="text-emerald-400">Google OR-Tools MIP</strong></span>
+          <span>Solver: <strong id="headerSolverMode" class="text-emerald-400">Hybrid Auto-Detect</strong></span>
           <span>•</span>
-          <span>Engine: <strong class="text-cyan-400">NetworkX</strong></span>
+          <span>Engine: <strong id="headerGraphMode" class="text-cyan-400">Topological Cascade</strong></span>
+          <button id="btnOpenTelemetryTop" onclick="openInspectorDrawer()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition">Telemetry</button>
         </div>
       </div>
 
       <!-- Cyclone Scenario Interactive Configuration Bar -->
-      <div id="cycloneConfigBar" class="hidden h-11 bg-slate-950/95 border-b border-cyan-500/30 px-4 flex items-center justify-between text-xs shrink-0 z-10 transition-all">
+      <div id="cycloneConfigBar" class="hidden min-h-[2.75rem] py-1.5 bg-slate-950/95 border-b border-cyan-500/30 px-4 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 z-10 transition-all">
         <div class="flex items-center gap-3">
           <span class="flex items-center gap-1.5 font-mono text-cyan-400 font-bold uppercase tracking-wider text-[11px]">
             <i data-lucide="wind" class="w-4 h-4 text-cyan-400"></i> Coastal Cyclone Controls:
@@ -269,8 +281,8 @@
             </select>
           </div>
         </div>
-        <div class="hidden xl:flex items-center gap-2 text-[11px] font-mono text-slate-400">
-          <span class="text-amber-400">● 215 km/h Wind Shear</span>
+        <div id="cycloneWindSummary" class="hidden xl:flex items-center gap-2 text-[11px] font-mono text-slate-400">
+          <span id="cycloneWindBadge" class="text-amber-400">● 215 km/h Wind Shear</span>
           <span>|</span>
           <span class="text-rose-400">● Transmission Mast Snapped</span>
           <span>|</span>
@@ -312,13 +324,13 @@
           </div>
 
 
-          <button onclick="openIncidentModal()" class="absolute bottom-8 right-8 z-[1000] px-6 py-4 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-base font-extrabold shadow-[0_0_20px_rgba(6,182,212,0.6)] transition-all flex items-center gap-2 hover:scale-105 pointer-events-auto">
+          <button onclick="openIncidentModal()" class="absolute bottom-6 right-4 sm:bottom-8 sm:right-8 z-[600] px-4 py-3 sm:px-6 sm:py-4 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs sm:text-base font-extrabold shadow-[0_0_20px_rgba(6,182,212,0.6)] transition-all flex items-center gap-2 hover:scale-105 pointer-events-auto">
             <i data-lucide="map-pin" class="w-4 h-4"></i> Report Incident
           </button>
 
 
         <!-- Floating Map Legend Overlay -->
-        <div class="absolute bottom-4 left-4 z-[500] bg-slate-950/90 border border-slate-800 p-3 rounded-xl shadow-xl text-xs space-y-2 backdrop-blur-md pointer-events-auto">
+        <div class="hidden sm:block absolute bottom-4 left-4 z-[500] bg-slate-950/90 border border-slate-800 p-3 rounded-xl shadow-xl text-xs space-y-2 backdrop-blur-md pointer-events-auto">
           <div class="font-mono text-[11px] uppercase tracking-wider text-slate-400 font-bold border-b border-slate-800 pb-1.5 flex items-center justify-between gap-4">
             <span>GIS Sector Pins</span> <button onclick="fitMapToAssets()" class="px-2 py-0.5 ml-2 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 text-[9px] uppercase border border-slate-700 transition pointer-events-auto">Fit Assets</button>
             <div class="flex items-center gap-1 font-mono text-[10px]">
@@ -334,7 +346,12 @@
             <label class="flex items-center gap-1.5 cursor-pointer hover:text-white transition pointer-events-auto"><input type="checkbox" checked onchange="toggleSectorLayer('MED')" class="accent-rose-500 w-3 h-3"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> MED (Hospital)</label>
             <label class="flex items-center gap-1.5 cursor-pointer hover:text-white transition pointer-events-auto"><input type="checkbox" checked onchange="toggleSectorLayer('TEL')" class="accent-purple-500 w-3 h-3"><span class="w-2.5 h-2.5 rounded-full bg-purple-500"></span> TEL (Telecom)</label>
             <label class="flex items-center gap-1.5 cursor-pointer hover:text-white transition pointer-events-auto"><input type="checkbox" checked onchange="toggleSectorLayer('TRN')" class="accent-emerald-500 w-3 h-3"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> TRN (Transport)</label>
-            <span class="flex items-center gap-1.5 text-cyan-400 font-mono">▨ Flood Polygon</span>
+            <span id="hazardLegendLabel" class="flex items-center gap-1.5 text-cyan-400 font-mono">▨ Flood Polygon</span>
+          </div>
+          <div class="pt-1 border-t border-slate-800/80 flex items-center gap-3 text-[10px] font-mono text-slate-400">
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span> OK</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-500"></span> Backup / Degraded</span>
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span> Disrupted</span>
           </div>
         </div>
       </div>
@@ -345,7 +362,7 @@
           <div>
             <div class="flex items-center gap-2">
               <h2 class="text-sm font-bold text-white uppercase tracking-wider">Multi-Layer Topological Dependency Graph</h2>
-              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">5 Sector Lanes • 22 Nodes • 26 Feeders</span>
+              <span id="graphSummaryBadge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">5 Sector Lanes • 22 Nodes • 27 Feeders</span>
             </div>
             <p class="text-xs text-slate-400 mt-0.5">Topological cascade path: Power (PWR) ➔ Water (WTR) ➔ Healthcare (MED) ➔ Telecom (TEL) ➔ Transport (TRN). Hover any node to trace cascade pathways.</p>
           </div>
@@ -488,12 +505,12 @@
                 </div>
                 <span id="wfStatus2" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold badge-status-completed">Completed</span>
               </div>
-              <p class="text-xs text-slate-400 leading-relaxed">
-                Directed topological network loaded from PostGIS SQLite layer. Inspect 22 municipal facilities interconnected by 26 dependency edges.
+              <p id="wfCard2Desc" class="text-xs text-slate-400 leading-relaxed">
+                Directed topological network loaded for selected district. Inspect 22 municipal facilities interconnected by 27 dependency edges.
               </p>
 
               <!-- Asset Breakdown Pills -->
-              <div class="mt-3 flex flex-wrap gap-1.5">
+              <div id="wfCard2Pills" class="mt-3 flex flex-wrap gap-1.5">
                 <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-950/60 text-amber-400 border border-amber-800/60">5 Power</span>
                 <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950/60 text-cyan-400 border border-cyan-800/60">5 Water</span>
                 <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-rose-950/60 text-rose-400 border border-rose-800/60">4 Health</span>
@@ -584,7 +601,7 @@
               </div>
 
               <div id="wfHospitalReservePill" class="mt-2 p-2 rounded-lg bg-rose-950/30 border border-rose-800/40 text-[11px] text-rose-300 font-mono">
-                🏥 Apex Hospital Backup Fuel: <strong id="wfHospitalHoursLeft">4.0h left</strong>
+                🏥 <span id="wfHospitalNameLabel">Apex Hospital</span>: <strong id="wfHospitalHoursLeft">4.0h left</strong>
               </div>
             </div>
 
@@ -650,23 +667,23 @@
               <div class="mt-3 overflow-hidden rounded-xl border border-cyan-800/40 text-[11px] font-mono">
                 <div class="grid grid-cols-3 bg-cyan-950/60 p-2 font-bold text-cyan-300 border-b border-cyan-800/40">
                   <span>Metric</span>
-                  <span class="text-center text-rose-300">Baseline</span>
-                  <span class="text-right text-emerald-300">DigiTwin</span>
+                  <span class="text-center text-rose-300">Unmitigated</span>
+                  <span class="text-right text-emerald-300">Planned</span>
                 </div>
                 <div class="grid grid-cols-3 bg-slate-950/70 p-2 border-b border-slate-800">
-                  <span class="text-slate-400">Hospital Blackout</span>
-                  <span class="text-center text-rose-400">3.8 Hours</span>
-                  <span class="text-right text-emerald-400 font-bold">0.0h (Protected)</span>
+                  <span class="text-slate-400">Disrupted Nodes</span>
+                  <span id="wfCompBaselineHosp" class="text-center text-rose-400">3 Down</span>
+                  <span id="wfCompOptHosp" class="text-right text-emerald-400 font-bold">0 Pending</span>
                 </div>
                 <div class="grid grid-cols-3 bg-slate-950/70 p-2 border-b border-slate-800">
-                  <span class="text-slate-400">Avg. Recovery</span>
-                  <span class="text-center text-rose-400">11.5 Hours</span>
-                  <span class="text-right text-emerald-400 font-bold">4.2 Hours (-63%)</span>
+                  <span class="text-slate-400">Est. Schedule</span>
+                  <span id="wfCompBaselineTime" class="text-center text-rose-400">Unscheduled</span>
+                  <span id="wfCompOptTime" class="text-right text-emerald-400 font-bold">6h Window</span>
                 </div>
                 <div class="grid grid-cols-3 bg-slate-950/70 p-2">
-                  <span class="text-slate-400">Water Loss</span>
-                  <span class="text-center text-rose-400">140k Pop.</span>
-                  <span class="text-right text-emerald-400 font-bold">Safeguarded</span>
+                  <span class="text-slate-400">Projected Gain</span>
+                  <span id="wfCompBaselinePop" class="text-center text-rose-400">Baseline</span>
+                  <span id="wfCompOptPop" class="text-right text-emerald-400 font-bold">+25.8%</span>
                 </div>
               </div>
             </div>
@@ -724,6 +741,9 @@
           </div>
         </div>
 
+        <!-- Resource Utilization Bar -->
+        <div id="optimizerResourceSummary" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px] font-mono"></div>
+
         <div class="bg-slate-950 rounded-xl border border-slate-800 overflow-hidden shadow-xl">
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
@@ -731,6 +751,7 @@
                 <tr class="border-b border-slate-800 text-slate-400 font-mono text-[11px] uppercase bg-slate-900/60">
                   <th class="py-3 px-3 text-center w-16">Rank</th>
                   <th class="py-3 px-3">Target Asset & Sector</th>
+                  <th class="py-3 px-3 text-center">Feasibility</th>
                   <th class="py-3 px-3 text-center">Score</th>
                   <th class="py-3 px-3 text-center">Downstream Impact</th>
                   <th class="py-3 px-3">Priority Rationale</th>
@@ -815,9 +836,9 @@
         
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <div class="text-xs font-mono text-cyan-400 font-bold uppercase tracking-wider mb-1">PostGIS Infrastructure Layer</div>
+            <div class="text-xs font-mono text-cyan-400 font-bold uppercase tracking-wider mb-1">GIS Infrastructure Layer</div>
             <h2 class="text-lg font-bold text-white">Municipal Infrastructure Asset Registry</h2>
-            <p class="text-xs text-slate-400">Searchable catalogue of 22 assets with backup capacities and repair parameters.</p>
+            <p class="text-xs text-slate-400">Searchable catalogue of <span id="inventorySubtitleCount">22</span> simulated assets with backup capacities and repair parameters.</p>
           </div>
           
           <!-- Filters (Search + Sector + Status) -->
@@ -898,49 +919,38 @@
               
               <div class="overflow-y-auto flex-1 pr-2 space-y-2 text-xs" id="rp-categories-container">
                 <!-- A. Personnel -->
-                <details class="bg-slate-950 border border-slate-800 rounded group">
+                <details open class="bg-slate-950 border border-slate-800 rounded group">
                   <summary class="px-3 py-2 cursor-pointer font-semibold text-slate-300 hover:text-cyan-400 select-none flex items-center justify-between">
                     Personnel & Teams <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
                   </summary>
                   <div class="p-3 border-t border-slate-800 space-y-3 bg-slate-900/30">
-                    <div class="flex items-center justify-between"><label class="text-slate-400">General Rescue Teams</label><input type="number" min="0" value="2" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="teams" data-type="rescue"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Electrical Techs</label><input type="number" min="0" value="2" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="techs" data-type="electrical"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Water/Drainage Techs</label><input type="number" min="0" value="1" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="techs" data-type="water"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Emergency Repair Teams</label><input type="number" min="0" value="6" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="teams" data-type="rescue"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Electrical Techs</label><input type="number" min="0" value="8" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="techs" data-type="electrical"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Water/Drainage Techs</label><input type="number" min="0" value="4" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="techs" data-type="water"></div>
                   </div>
                 </details>
                 
                 <!-- B. Vehicles -->
-                <details class="bg-slate-950 border border-slate-800 rounded group">
+                <details open class="bg-slate-950 border border-slate-800 rounded group">
                   <summary class="px-3 py-2 cursor-pointer font-semibold text-slate-300 hover:text-cyan-400 select-none flex items-center justify-between">
-                    Vehicles & Transport <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
+                    Vehicles & Heavy Equip <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
                   </summary>
                   <div class="p-3 border-t border-slate-800 space-y-3 bg-slate-900/30">
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Utility Trucks</label><input type="number" min="0" value="2" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="vehicles" data-type="utility"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Heavy Excavators</label><input type="number" min="0" value="0" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="heavy" data-type="excavator"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Ambulances</label><input type="number" min="0" value="1" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="vehicles" data-type="ambulance"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Utility Trucks</label><input type="number" min="0" value="6" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="vehicles" data-type="utility"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Heavy Excavators / Cranes</label><input type="number" min="0" value="3" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="heavy" data-type="excavator"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Emergency Response Vehicles</label><input type="number" min="0" value="2" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="vehicles" data-type="ambulance"></div>
                   </div>
                 </details>
 
-                <!-- C. Electrical Equip -->
-                <details class="bg-slate-950 border border-slate-800 rounded group">
+                <!-- C. Electrical & Water Equip -->
+                <details open class="bg-slate-950 border border-slate-800 rounded group">
                   <summary class="px-3 py-2 cursor-pointer font-semibold text-slate-300 hover:text-cyan-400 select-none flex items-center justify-between">
-                    Electrical Tools <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
+                    Power & Flood Equipment <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
                   </summary>
                   <div class="p-3 border-t border-slate-800 space-y-3 bg-slate-900/30">
-                    <div class="flex items-center justify-between"><label class="text-slate-400">HV Toolkits</label><input type="number" min="0" value="2" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="kits" data-type="hv"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Mobile Transformers</label><input type="number" min="0" value="0" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="heavy" data-type="transformer"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Generators</label><input type="number" min="0" value="3" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="power" data-type="generator"></div>
-                  </div>
-                </details>
-                
-                <!-- D. Water/Flood Equip -->
-                <details class="bg-slate-950 border border-slate-800 rounded group">
-                  <summary class="px-3 py-2 cursor-pointer font-semibold text-slate-300 hover:text-cyan-400 select-none flex items-center justify-between">
-                    Water/Drainage Tools <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
-                  </summary>
-                  <div class="p-3 border-t border-slate-800 space-y-3 bg-slate-900/30">
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Drainage Pumps</label><input type="number" min="0" value="1" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="pumps" data-type="drainage"></div>
-                    <div class="flex items-center justify-between"><label class="text-slate-400">Sandbags (Pallets)</label><input type="number" min="0" value="10" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="consumables" data-type="sandbags"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Mobile Generators (500kW)</label><input type="number" min="0" value="4" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="generators" data-type="generator"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Dewatering Pumps</label><input type="number" min="0" value="4" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="pumps" data-type="drainage"></div>
+                    <div class="flex items-center justify-between"><label class="text-slate-400">Max Recovery Window (hrs)</label><input type="number" min="1" max="72" value="24" oninput="updateResourcePlanner()" class="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-white rp-input" data-cat="max_shift_hours" data-type="shift"></div>
                   </div>
                 </details>
               </div>
@@ -952,46 +962,30 @@
 
             <!-- Incidents Table -->
             <div class="lg:col-span-2 bg-slate-900/50 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
-               <h3 class="text-sm font-semibold text-cyan-300 border-b border-slate-800 pb-2">Prioritized Incident Queue</h3>
+               <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                 <h3 class="text-sm font-semibold text-cyan-300">Prioritized Resource-Constrained Dispatch</h3>
+                 <span id="rpSolverLabel" class="text-[10px] font-mono text-emerald-400">Auto-Synced</span>
+               </div>
                <div class="overflow-x-auto">
                  <table class="w-full text-left text-xs">
                    <thead class="text-slate-500 border-b border-slate-800">
                      <tr>
                        <th class="pb-2 font-medium">Rank</th>
-                       <th class="pb-2 font-medium">Incident</th>
-                       <th class="pb-2 font-medium">Risk Priority</th>
-                       <th class="pb-2 font-medium">Req. Resources</th>
+                       <th class="pb-2 font-medium">Disrupted / At-Risk Asset</th>
+                       <th class="pb-2 font-medium">Score</th>
+                       <th class="pb-2 font-medium">Req. Resources & ETA</th>
                        <th class="pb-2 font-medium">Feasibility</th>
                      </tr>
                    </thead>
                    <tbody id="rp-table-body" class="divide-y divide-slate-800 text-slate-300">
-                     <tr>
-                       <td class="py-2">1</td>
-                       <td class="py-2">Substation Alpha (Flooded)</td>
-                       <td class="py-2"><span class="text-rose-400 font-semibold border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 rounded">Critical</span></td>
-                       <td class="py-2 text-slate-400">2 Teams, 1 Heavy</td>
-                       <td class="py-2"><span class="text-amber-400">Blocked (Missing Heavy)</span></td>
-                     </tr>
-                     <tr>
-                       <td class="py-2">2</td>
-                       <td class="py-2">North Pumping Station (No Power)</td>
-                       <td class="py-2"><span class="text-amber-400 font-semibold border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 rounded">High</span></td>
-                       <td class="py-2 text-slate-400">1 Team, 1 Vehicle</td>
-                       <td class="py-2"><span class="text-emerald-400">Feasible</span></td>
-                     </tr>
-                     <tr>
-                       <td class="py-2">3</td>
-                       <td class="py-2">City Hospital Grid (Backup running)</td>
-                       <td class="py-2"><span class="text-cyan-400 font-semibold border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 rounded">Medium</span></td>
-                       <td class="py-2 text-slate-400">1 Tech</td>
-                       <td class="py-2"><span class="text-emerald-400">Feasible</span></td>
-                     </tr>
+                     <!-- Dynamically populated by renderResourcePlannerTable() -->
                    </tbody>
                  </table>
                </div>
                
-               <div class="mt-auto pt-2 text-[11px] text-slate-500">
-                 * Ranking computed via Resource-Constrained Objective Matrix.
+               <div class="mt-auto pt-2 text-[11px] text-slate-500 flex flex-wrap justify-between gap-2">
+                 <span>* Allocations strictly enforce Teams, Techs, Vehicles, Heavy Equip, Pumps, Generators, and Bridge Access.</span>
+                 <span id="rpResourceTotalsLine" class="font-mono text-cyan-400"></span>
                </div>
             </div>
           </div>
@@ -1001,7 +995,7 @@
     </main>
 
     <!-- RIGHT INSPECTOR DRAWER -->
-    <aside id="telemetryDrawer" class="w-80 bg-[#070b14] border-l border-white/10 flex flex-col shrink-0 z-20 overflow-y-auto">
+    <aside id="telemetryDrawer" class="fixed right-0 top-16 bottom-0 z-[800] md:static w-80 max-w-[90vw] bg-[#070b14] border-l border-white/10 hidden md:flex flex-col shrink-0 overflow-y-auto shadow-2xl md:shadow-none">
       <div class="p-3 border-b border-white/5 flex items-center justify-between text-xs">
         <span class="font-mono uppercase tracking-wider text-cyan-400 font-bold flex items-center gap-1.5">
           <i data-lucide="sliders" class="w-3.5 h-3.5"></i> Live Telemetry

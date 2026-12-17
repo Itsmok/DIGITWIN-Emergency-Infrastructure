@@ -1,62 +1,82 @@
 """
 DIGITWIN: Incident & Recovery Report Export Router
-Generates technical assessment reports in CSV, Printable Executive HTML (PDF-ready),
-and structured JSON summary formats for emergency authorities.
+Generates technical assessment reports in CSV and Printable Executive HTML (PDF-ready)
+formats for emergency authorities, using shared simulation logic and safe encoding.
 """
 
 import io
 import csv
-from datetime import datetime
-from typing import Optional
+import html
+from datetime import datetime, timezone
 from fastapi import APIRouter, Response, Query
 from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario
-from app.core.graph_engine import CascadeSimulationEngine
+from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
 from app.core.optimizer import RecoveryOptimizer
 
 router = APIRouter(prefix="/export", tags=["Export"])
 
-@router.get("/report/csv")
-def export_assets_csv(
-    scenario_id: str = Query("flood", description="Disaster scenario ID"),
-    region: str = Query("bhimavaram", description="Region name"),
-    time_hour: int = Query(0, description="Simulation hour")
-):
-    """
-    Downloads comprehensive disaster assessment, cascading failure,
-    and prioritized recovery report as a standardized CSV file.
-    """
+
+def _safe_csv_cell(value) -> str:
+    """Neutralizes spreadsheet formula injection for untrusted strings."""
+    s = str(value if value is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def _compute_export_bundle(scenario_id: str, region: str, time_hour: int, cyclone_severity: str, surge_radius_km: float):
     scenario = db_get_scenario(scenario_id)
     scenario_name = scenario["name"] if scenario else "Baseline Normal"
-    disruptions = list(scenario["initial_disruptions"]) if scenario else []
+    default_disruptions = list(scenario["initial_disruptions"]) if scenario else []
+    disruptions = resolve_scenario_disruptions(
+        scenario_id=scenario_id,
+        region=region,
+        default_disruptions=default_disruptions,
+        cyclone_severity=cyclone_severity,
+        surge_radius_km=surge_radius_km,
+    )
 
     target_region = region.lower() if region and region.lower() != "all" else None
     assets = db_get_all_assets(region=target_region)
     edges = db_get_all_edges()
 
-    asset_ids_in_scope = set(a["id"] for a in assets)
+    asset_ids_in_scope = {a["id"] for a in assets}
     scoped_edges = [
         e for e in edges
-        if (e.get("from_asset_id") or e.get("from")) in asset_ids_in_scope and
-           (e.get("to_asset_id") or e.get("to")) in asset_ids_in_scope
+        if (e.get("from_asset_id") or e.get("from")) in asset_ids_in_scope
+        and (e.get("to_asset_id") or e.get("to")) in asset_ids_in_scope
     ]
 
     engine = CascadeSimulationEngine(assets, scoped_edges)
     sim = engine.run_simulation(initial_disrupted_ids=disruptions, time_hour=time_hour)
     optimizer = RecoveryOptimizer(sim["assets"], engine)
     plan = optimizer.solve_recovery_plan()
+    return scenario_name, sim, plan
+
+
+@router.get("/report/csv")
+def export_assets_csv(
+    scenario_id: str = Query("flood", description="Disaster scenario ID"),
+    region: str = Query("bhimavaram", description="Region name"),
+    time_hour: int = Query(0, ge=0, le=24, description="Simulation hour"),
+    cyclone_severity: str = Query("cat4", description="Cyclone intensity"),
+    surge_radius_km: float = Query(12.0, ge=0.0, le=100.0, description="Storm surge radius (km)"),
+):
+    """Downloads comprehensive disaster assessment and prioritized recovery report as CSV."""
+    scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
 
     output = io.StringIO()
     writer = csv.writer(output)
+    now_utc = datetime.now(timezone.utc)
+    timestamp_str = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    # 1. Header Metadata Section
-    timestamp_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
     writer.writerow(["================================================================="])
     writer.writerow(["DIGITWIN: EMERGENCY INFRASTRUCTURE DAMAGE & RECOVERY ASSESSMENT REPORT"])
     writer.writerow(["================================================================="])
     writer.writerow(["Generated At", timestamp_str])
     writer.writerow(["Target Authority", "Andhra Pradesh State Disaster Management Authority (APSDMA) - Technical Demonstration"])
-    writer.writerow(["Active Hazard Scenario", scenario_name])
-    writer.writerow(["Assessment District / Region", region.upper()])
+    writer.writerow(["Active Hazard Scenario", _safe_csv_cell(scenario_name)])
+    writer.writerow(["Assessment District / Region", _safe_csv_cell(region.upper())])
     writer.writerow(["Simulation Time Offset", f"T + {time_hour}:00 Hours"])
     writer.writerow(["Overall Grid Resilience Score", f"{sim['resilience_score']}%"])
     writer.writerow(["Total Infrastructure Assets", len(sim["assets"])])
@@ -64,10 +84,12 @@ def export_assets_csv(
     writer.writerow(["At-Risk / Degraded Assets", sim["at_risk_count"]])
     writer.writerow(["Disrupted / Blacked-Out Assets", sim["disrupted_count"]])
     writer.writerow(["Solver Algorithm", plan["solver_engine"]])
-    writer.writerow(["Data Disclaimer", "EXPERIMENTAL DECISION-SUPPORT PROTOTYPE. All demonstration data and simulation results are simulated and require physical operational validation before emergency deployment."])
+    writer.writerow([
+        "Data Disclaimer",
+        "EXPERIMENTAL DECISION-SUPPORT PROTOTYPE. All demonstration data and simulation outputs are simulated and not official government data or forecasts."
+    ])
     writer.writerow([])
 
-    # 2. Infrastructure Asset Telemetry Table
     writer.writerow(["--- SECTION 1: ASSET TELEMETRY & CASCADING FAILURE ANALYSIS ---"])
     writer.writerow([
         "Asset ID", "Asset Name", "Sector", "Region", "Operational Status",
@@ -77,10 +99,10 @@ def export_assets_csv(
 
     for a in sim["assets"]:
         writer.writerow([
-            a["id"],
-            a["name"],
-            a["sector"],
-            a.get("region", region),
+            _safe_csv_cell(a["id"]),
+            _safe_csv_cell(a["name"]),
+            _safe_csv_cell(a["sector"]),
+            _safe_csv_cell(a.get("region", region)),
             a["status"].upper(),
             f"{a.get('operational_capacity', 100.0):.1f}%",
             a["criticality"],
@@ -88,12 +110,11 @@ def export_assets_csv(
             a.get("backup_hours_left", 0),
             a.get("repair_time_hrs", 4),
             a.get("repair_cost", 50),
-            a.get("failure_reason") or "Nominal Operating Parameters",
-            a.get("downstream_benefit", "General Public Supply")
+            _safe_csv_cell(a.get("failure_reason") or "Nominal Operating Parameters"),
+            _safe_csv_cell(a.get("downstream_benefit", "General Public Supply")),
         ])
     writer.writerow([])
 
-    # 3. Prioritized Recovery Action Plan
     writer.writerow(["--- SECTION 2: OPTIMAL RECOVERY ACTION DISPATCH QUEUE ---"])
     writer.writerow([
         "Priority Rank", "Asset ID", "Asset Name", "Sector", "Feasibility Status",
@@ -105,10 +126,10 @@ def export_assets_csv(
     for act in plan["actions"]:
         writer.writerow([
             act["priority_rank"],
-            act["asset_id"],
-            act["asset_name"],
-            act["sector"],
-            "FEASIBLE (SCHEDULED)" if act["is_feasible"] else "BLOCKED (CAPACITY REACHED)",
+            _safe_csv_cell(act["asset_id"]),
+            _safe_csv_cell(act["asset_name"]),
+            _safe_csv_cell(act["sector"]),
+            "FEASIBLE (SCHEDULED)" if act["is_feasible"] else "BLOCKED (CONSTRAINT REACHED)",
             act["restoration_score"],
             act["downstream_beneficiaries_count"],
             act["required_teams"],
@@ -117,79 +138,59 @@ def export_assets_csv(
             act["required_heavy"],
             act["required_pumps"],
             act["required_generators"],
-            act["recommended_action"],
-            act["priority_rationale"],
-            act.get("blocked_reason") or "Resources Allocated"
+            _safe_csv_cell(act["recommended_action"]),
+            _safe_csv_cell(act["priority_rationale"]),
+            _safe_csv_cell(act.get("blocked_reason") or "Resources Allocated"),
         ])
     writer.writerow([])
 
-    # 4. Strategy Comparison Table
     writer.writerow(["--- SECTION 3: RECOVERY STRATEGY TRADE-OFF COMPARISON ---"])
     writer.writerow(["Strategy Identifier", "Strategy Description", "Restored Assets", "Projected Resilience Gain", "Est Repair Time", "Est Cost"])
     for comp in (plan.get("strategy_comparisons") or []):
         writer.writerow([
-            comp["strategy_id"],
-            comp["strategy_name"],
+            _safe_csv_cell(comp["strategy_id"]),
+            _safe_csv_cell(comp["strategy_name"]),
             comp["restored_assets_count"],
             comp["projected_resilience_gain"],
             comp["estimated_repair_hours"],
-            comp["estimated_cost_k"]
+            comp["estimated_cost_k"],
         ])
 
-    csv_data = output.getvalue()
-    filename = f"DIGITWIN_Assessment_Report_{region}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"
+    safe_region = "".join(c for c in region if c.isalnum() or c in ("-", "_")) or "region"
+    filename = f"DIGITWIN_Assessment_Report_{safe_region}_{now_utc.strftime('%Y%m%d_%H%M%S')}.csv"
 
     return Response(
-        content=csv_data,
+        content=output.getvalue(),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
 
 @router.get("/report/html")
 def export_report_html(
     scenario_id: str = Query("flood", description="Disaster scenario ID"),
     region: str = Query("bhimavaram", description="Region name"),
-    time_hour: int = Query(0, description="Simulation hour")
+    time_hour: int = Query(0, ge=0, le=24, description="Simulation hour"),
+    cyclone_severity: str = Query("cat4", description="Cyclone intensity"),
+    surge_radius_km: float = Query(12.0, ge=0.0, le=100.0, description="Storm surge radius (km)"),
 ):
-    """
-    Renders an executive print-ready HTML disaster assessment report
-    suitable for immediate PDF export (Browser Print -> Save as PDF).
-    """
-    scenario = db_get_scenario(scenario_id)
-    scenario_name = scenario["name"] if scenario else "Baseline Normal"
-    disruptions = list(scenario["initial_disruptions"]) if scenario else []
+    """Renders an executive print-ready HTML disaster assessment report (suitable for Print -> PDF)."""
+    scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
+    timestamp_str = datetime.now(timezone.utc).strftime("%d %B %Y, %H:%M UTC")
+    e = html.escape
 
-    target_region = region.lower() if region and region.lower() != "all" else None
-    assets = db_get_all_assets(region=target_region)
-    edges = db_get_all_edges()
-
-    asset_ids_in_scope = set(a["id"] for a in assets)
-    scoped_edges = [
-        e for e in edges
-        if (e.get("from_asset_id") or e.get("from")) in asset_ids_in_scope and
-           (e.get("to_asset_id") or e.get("to")) in asset_ids_in_scope
-    ]
-
-    engine = CascadeSimulationEngine(assets, scoped_edges)
-    sim = engine.run_simulation(initial_disrupted_ids=disruptions, time_hour=time_hour)
-    optimizer = RecoveryOptimizer(sim["assets"], engine)
-    plan = optimizer.solve_recovery_plan()
-
-    timestamp_str = datetime.utcnow().strftime("%d %B %Y, %H:%M UTC")
-
-    # Generate rows
     asset_rows = "".join([
         f"""
         <tr class="{'bg-red-950/20 text-red-300' if a['status'] == 'disrupted' else ('bg-amber-950/20 text-amber-300' if a['status'] in ('at_risk', 'degraded') else 'text-slate-300')}">
-            <td class="p-2 font-mono text-xs">{a['id']}</td>
-            <td class="p-2 font-bold text-xs">{a['name']}</td>
-            <td class="p-2 text-xs">{a['sector']}</td>
-            <td class="p-2 text-xs font-semibold uppercase">{a['status']}</td>
+            <td class="p-2 font-mono text-xs">{e(a['id'])}</td>
+            <td class="p-2 font-bold text-xs">{e(a['name'])}</td>
+            <td class="p-2 text-xs">{e(a['sector'])}</td>
+            <td class="p-2 text-xs font-semibold uppercase">{e(a['status'])}</td>
             <td class="p-2 text-xs">{a.get('operational_capacity', 100.0):.0f}%</td>
-            <td class="p-2 text-xs">{'★' * a['criticality']}</td>
+            <td class="p-2 text-xs">{'★' * int(a['criticality'])}</td>
             <td class="p-2 text-xs">{a.get('repair_time_hrs', 4)}h</td>
             <td class="p-2 text-xs">${a.get('repair_cost', 50)}k</td>
-            <td class="p-2 text-xs">{a.get('failure_reason') or 'Nominal'}</td>
+            <td class="p-2 text-xs">{e(a.get('failure_reason') or 'Nominal')}</td>
         </tr>
         """
         for a in sim["assets"]
@@ -199,18 +200,18 @@ def export_report_html(
         f"""
         <tr class="{'bg-cyan-950/30' if act['priority_rank'] == 1 else ''}">
             <td class="p-2 font-mono font-bold text-cyan-400">#{act['priority_rank']}</td>
-            <td class="p-2 font-semibold text-xs text-white">{act['asset_name']}</td>
-            <td class="p-2 text-xs">{act['sector']}</td>
+            <td class="p-2 font-semibold text-xs text-white">{e(act['asset_name'])}</td>
+            <td class="p-2 text-xs">{e(act['sector'])}</td>
             <td class="p-2 text-xs font-mono font-bold">{act['restoration_score']}</td>
             <td class="p-2 text-xs text-emerald-400">+{act['downstream_beneficiaries_count']} nodes</td>
             <td class="p-2 text-xs font-bold { 'text-emerald-400' if act['is_feasible'] else 'text-rose-400' }">
                 { 'FEASIBLE' if act['is_feasible'] else 'BLOCKED' }
             </td>
-            <td class="p-2 text-xs text-slate-300">{act['recommended_action']}</td>
-            <td class="p-2 text-xs text-slate-400">{act['priority_rationale']}</td>
+            <td class="p-2 text-xs text-slate-300">{e(act['recommended_action'])}</td>
+            <td class="p-2 text-xs text-slate-400">{e(act['priority_rationale'])}</td>
         </tr>
         """
-        for act in plan["actions"][:12]
+        for act in plan["actions"][:15]
     ])
 
     html_content = f"""
@@ -218,8 +219,8 @@ def export_report_html(
     <html lang="en">
     <head>
         <meta charset="UTF-8">
-        <title>DIGITWIN Executive Assessment Report - {region.upper()}</title>
-        <script src="https://cdn.tailwindcss.com"></script>
+        <title>DIGITWIN Executive Assessment Report - {e(region.upper())}</title>
+        <script src="/vendor/tailwind.min.js"></script>
         <style>
             @media print {{
                 body {{ background: #ffffff !important; color: #000000 !important; }}
@@ -230,7 +231,6 @@ def export_report_html(
         </style>
     </head>
     <body class="bg-[#0a0f1d] text-slate-100 p-8 font-sans max-w-6xl mx-auto space-y-6">
-        
         <div class="flex items-center justify-between border-b border-slate-700 pb-4">
             <div>
                 <h1 class="text-2xl font-black tracking-tight text-white">DIGI<span class="text-cyan-400">TWIN</span> DISASTER ASSESSMENT & RECOVERY REPORT</h1>
@@ -238,23 +238,23 @@ def export_report_html(
             </div>
             <div class="text-right no-print">
                 <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs shadow">
-                    🖨️ Print / Save as PDF
+                    Print / Save as PDF
                 </button>
             </div>
         </div>
 
         <div class="p-4 rounded-xl bg-rose-950/30 border border-rose-800/50 text-xs text-rose-300">
-            <strong>OFFICIAL EVALUATION DISCLAIMER:</strong> This application is an experimental decision-support prototype developed for technical demonstration. All infrastructure locations, failure cascades, and restoration rankings represent simulated mathematical scenarios and do not constitute official government data, forecasts, or operational emergency instructions.
+            <strong>OFFICIAL EVALUATION DISCLAIMER:</strong> This application is an experimental decision-support prototype developed for technical demonstration. Demonstration data and simulation outputs are not official government data, operational disaster forecasts or emergency instructions. All results require validation before real-world use.
         </div>
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <div class="p-3 rounded-lg bg-slate-900 border border-slate-800">
                 <div class="text-[10px] text-slate-400 uppercase font-mono">Region</div>
-                <div class="text-lg font-bold text-white capitalize">{region}</div>
+                <div class="text-lg font-bold text-white capitalize">{e(region)}</div>
             </div>
             <div class="p-3 rounded-lg bg-slate-900 border border-slate-800">
-                <div class="text-[10px] text-slate-400 uppercase font-mono">Active Hazard</div>
-                <div class="text-sm font-bold text-cyan-300 truncate">{scenario_name}</div>
+                <div class="text-[10px] text-slate-400 uppercase font-mono">Active Hazard (T+{time_hour}h)</div>
+                <div class="text-sm font-bold text-cyan-300 truncate">{e(scenario_name)}</div>
             </div>
             <div class="p-3 rounded-lg bg-slate-900 border border-slate-800">
                 <div class="text-[10px] text-slate-400 uppercase font-mono">Grid Resilience</div>
@@ -267,7 +267,7 @@ def export_report_html(
         </div>
 
         <div>
-            <h2 class="text-base font-bold text-white mb-2">1. Sector-Wise Critical Infrastructure Telemetry</h2>
+            <h2 class="text-base font-bold text-white mb-2">1. Sector-Wise Critical Infrastructure Telemetry (Simulated)</h2>
             <div class="overflow-x-auto border border-slate-800 rounded-xl">
                 <table class="w-full text-left border-collapse text-xs">
                     <thead class="bg-slate-900 text-slate-400 border-b border-slate-800">
@@ -291,7 +291,7 @@ def export_report_html(
         </div>
 
         <div>
-            <h2 class="text-base font-bold text-white mb-2">2. Prioritized Recovery Action Plan (Google OR-Tools MIP Dispatch)</h2>
+            <h2 class="text-base font-bold text-white mb-2">2. Prioritized Recovery Action Plan ({e(plan['solver_engine'])})</h2>
             <div class="overflow-x-auto border border-slate-800 rounded-xl">
                 <table class="w-full text-left border-collapse text-xs">
                     <thead class="bg-slate-900 text-slate-400 border-b border-slate-800">
@@ -315,7 +315,7 @@ def export_report_html(
 
         <div class="border-t border-slate-800 pt-4 flex justify-between text-[11px] text-slate-500 font-mono">
             <span>Generated: {timestamp_str}</span>
-            <span>DIGITWIN Platform v1.0 • Andhra Pradesh Disaster Management Technical Prototype</span>
+            <span>DIGITWIN Platform v1.0 • APSDMA Technical Evaluation Prototype</span>
         </div>
     </body>
     </html>
