@@ -34,21 +34,20 @@ logger = logging.getLogger("digitwin")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initializes the database schema, seeds demonstration data, and loads optional env RBAC accounts on boot."""
-    try:
-        init_db()
-        db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
-        bootstrapped = db_bootstrap_env_users(hash_password)
-        if not settings.HAS_CONFIGURED_SECRET:
-            logger.warning("DIGITWIN_SECRET_KEY not set in environment; generated ephemeral runtime signing secret.")
-        logger.info(
-            "DIGITWIN Engine initialized (auth_mode=%s, ortools=%s, env_users=%d).",
-            settings.AUTH_MODE,
-            ORTOOLS_AVAILABLE,
-            bootstrapped,
-        )
-    except Exception as e:
-        logger.warning("Database initialization warning: %s", e)
+    """Validates strict startup security and initializes database, seeds, and RBAC accounts on boot."""
+    settings.validate_startup_security()
+    init_db()
+    db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
+    bootstrapped = db_bootstrap_env_users(hash_password)
+    if not settings.HAS_CONFIGURED_SECRET:
+        logger.warning("DIGITWIN_SECRET_KEY not set in environment; generated ephemeral runtime signing secret.")
+    logger.info(
+        "DIGITWIN Engine initialized (auth_mode=%s, ortools=%s, env_users=%d, postgres=%s).",
+        settings.AUTH_MODE,
+        ORTOOLS_AVAILABLE,
+        bootstrapped,
+        settings.is_postgres(),
+    )
     yield
 
 # Initialize FastAPI application

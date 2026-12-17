@@ -14,7 +14,14 @@ from app.core.gis_ingestion import (
     csv_to_geojson_collection,
     validate_geojson_payload,
 )
-from app.core.security import get_client_ip, require_roles, resolve_principal
+from app.core.security import (
+    enforce_scope_access,
+    get_client_ip,
+    normalize_scope_token,
+    parse_allowed_scopes,
+    require_roles,
+    resolve_principal,
+)
 from app.database import (
     db_get_imported_features,
     db_list_gis_datasets,
@@ -54,9 +61,28 @@ def get_supported_layers(principal: dict = Depends(resolve_principal)):
     }
 
 
+def _enforce_gis_features_scope(principal: dict, valid_features: list, request: Request, resource_name: str) -> None:
+    """Blocks cross-district GIS validation or imports for jurisdiction-scoped callers."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is None:
+        return
+    for feat in valid_features:
+        dist = feat.get("district", "")
+        mandal = feat.get("mandal", "")
+        if normalize_scope_token(dist) in allowed or normalize_scope_token(mandal) in allowed:
+            continue
+        enforce_scope_access(
+            principal,
+            target_district=dist or mandal or "unspecified",
+            request=request,
+            resource_id=resource_name,
+        )
+
+
 @router.post("/validate")
 def validate_gis_dataset(
     req: GeoJSONImportRequest,
+    request: Request,
     principal: dict = Depends(resolve_principal),
 ):
     """Dry-run validation of a GeoJSON FeatureCollection without persisting data."""
@@ -68,6 +94,8 @@ def validate_gis_dataset(
         layer_type=req.layer_type,
         crs=req.crs,
     )
+    if report["valid_features"]:
+        _enforce_gis_features_scope(principal, report["valid_features"], request, req.dataset_name)
     return {
         "is_valid": report["is_valid"],
         "crs": report["crs"],
@@ -113,6 +141,9 @@ def import_geojson_dataset(
                 "warnings": report["warnings"],
             },
         )
+
+    if report["valid_features"]:
+        _enforce_gis_features_scope(principal, report["valid_features"], request, req.dataset_name)
 
     saved = db_save_gis_dataset(
         dataset_id=report["suggested_dataset_id"],
@@ -163,19 +194,52 @@ def import_csv_dataset(
 
 @router.get("/datasets")
 def list_gis_datasets(principal: dict = Depends(resolve_principal)):
-    """Lists all registered GIS datasets and their provenance metadata."""
-    return db_list_gis_datasets()
+    """Lists registered GIS datasets filtered strictly to caller's authorized district_scope."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    datasets = db_list_gis_datasets()
+    if allowed is None:
+        return datasets
+    filtered = []
+    for ds in datasets:
+        dists = ds.get("provenance", {}).get("districts") or []
+        if dists and all(normalize_scope_token(d) in allowed for d in dists):
+            filtered.append(ds)
+    return filtered
 
 
 @router.get("/features")
 def list_imported_gis_features(
+    request: Request,
     dataset_id: Optional[str] = Query(None),
     layer_type: Optional[str] = Query(None),
     district: Optional[str] = Query(None),
     principal: dict = Depends(resolve_principal),
 ):
-    """Queries validated imported spatial features (isolated from seeded synthetic demo tables)."""
-    return db_get_imported_features(dataset_id=dataset_id, layer_type=layer_type, district=district)
+    """Queries validated imported spatial features strictly within caller's district_scope."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if district is not None:
+        enforce_scope_access(principal, target_district=district, request=request, resource_id=district)
+
+    if allowed is not None and dataset_id:
+        for ds in db_list_gis_datasets():
+            if ds["id"] == dataset_id:
+                dists = ds.get("provenance", {}).get("districts") or []
+                if not dists or any(normalize_scope_token(d) not in allowed for d in dists):
+                    enforce_scope_access(
+                        principal,
+                        target_district=(dists[0] if dists else "unspecified"),
+                        request=request,
+                        resource_id=dataset_id,
+                    )
+
+    features = db_get_imported_features(dataset_id=dataset_id, layer_type=layer_type, district=district)
+    if allowed is not None:
+        features = [
+            f for f in features
+            if normalize_scope_token(f.get("district")) in allowed
+            or normalize_scope_token(f.get("mandal")) in allowed
+        ]
+    return features
 
 
 @router.get("/template/geojson")

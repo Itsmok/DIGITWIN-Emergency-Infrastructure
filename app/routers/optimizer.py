@@ -6,7 +6,13 @@ and multi-strategy comparative decision-support.
 
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from app.core.security import get_client_ip, resolve_principal
+from app.core.security import (
+    enforce_asset_ids_scope,
+    enforce_scope_access,
+    get_client_ip,
+    parse_allowed_scopes,
+    resolve_principal,
+)
 from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
 from app.schemas import OptimizationResponse
 from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
@@ -87,6 +93,12 @@ def solve_recovery_plan(
             status_code=422,
             detail=f"Invalid optimization strategy '{strategy}'. Supported: {', '.join(sorted(VALID_STRATEGIES))}",
         )
+    enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
+    if parse_allowed_scopes(principal.get("district_scope", "all")) is not None:
+        ref_ids = [x.strip() for x in ((fault_ids or "") + "," + (repaired_ids or "")).split(",") if x.strip()]
+        if ref_ids:
+            region_map = {a["id"]: a.get("region", "") for a in db_get_all_assets()}
+            enforce_asset_ids_scope(principal, ref_ids, region_map, request=request)
     optimizer = _build_optimizer_for_query(
         scenario_id, region, time_hour, cyclone_severity, surge_radius_km, fault_ids, repaired_ids
     )
@@ -115,6 +127,7 @@ def solve_recovery_plan(
 
 @router.post("/compare")
 def compare_recovery_strategies(
+    request: Request,
     scenario_id: str = Query("flood"),
     region: str = Query("bhimavaram"),
     time_hour: int = Query(0, ge=0, le=24),
@@ -132,6 +145,12 @@ def compare_recovery_strategies(
     principal: dict = Depends(resolve_principal),
 ):
     """Compares expected restoration metrics across all 4 recovery strategies."""
+    enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
+    if parse_allowed_scopes(principal.get("district_scope", "all")) is not None:
+        ref_ids = [x.strip() for x in ((fault_ids or "") + "," + (repaired_ids or "")).split(",") if x.strip()]
+        if ref_ids:
+            region_map = {a["id"]: a.get("region", "") for a in db_get_all_assets()}
+            enforce_asset_ids_scope(principal, ref_ids, region_map, request=request)
     optimizer = _build_optimizer_for_query(
         scenario_id, region, time_hour, cyclone_severity, surge_radius_km, fault_ids, repaired_ids
     )

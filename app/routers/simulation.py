@@ -6,7 +6,14 @@ resetting baseline state, and querying disaster hazard scenarios.
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import List, Optional
-from app.core.security import get_client_ip, resolve_principal
+from app.core.security import (
+    enforce_asset_ids_scope,
+    enforce_scope_access,
+    get_client_ip,
+    normalize_scope_token,
+    parse_allowed_scopes,
+    resolve_principal,
+)
 from app.database import (
     db_get_all_assets,
     db_get_all_edges,
@@ -94,17 +101,38 @@ def list_scenarios(principal: dict = Depends(resolve_principal)):
 
 
 @router.get("/edges", response_model=List[EdgeOut])
-def list_dependency_edges(principal: dict = Depends(resolve_principal)):
-    """Returns all multi-sector infrastructure dependency edges."""
-    return db_get_all_edges()
+def list_dependency_edges(
+    request: Request,
+    region: Optional[str] = Query(None, description="Optional region scope filter"),
+    principal: dict = Depends(resolve_principal),
+):
+    """Returns multi-sector infrastructure dependency edges within caller's authorized scope."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if region is not None:
+        enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
+
+    edges = db_get_all_edges()
+    if region or allowed is not None:
+        assets = db_get_all_assets(region=region)
+        if allowed is not None:
+            assets = [a for a in assets if normalize_scope_token(a.get("region")) in allowed]
+        scoped_ids = {a["id"] for a in assets}
+        edges = [
+            e for e in edges
+            if (e.get("from_asset_id") or e.get("from")) in scoped_ids
+            and (e.get("to_asset_id") or e.get("to")) in scoped_ids
+        ]
+    return edges
 
 
 @router.get("/validate-topology")
 def validate_topology(
+    request: Request,
     region: Optional[str] = Query("bhimavaram", description="Region to validate graph integrity for"),
     principal: dict = Depends(resolve_principal),
 ):
-    """Validates DAG properties, coordinate bounds, and region isolation for engineering review."""
+    """Validates graph properties, coordinate bounds, and region isolation within caller's authorized scope."""
+    enforce_scope_access(principal, target_region=region, request=request, resource_id=str(region or ""))
     target_region = region.lower() if region and region.lower() != "all" else None
     assets_raw = db_get_all_assets(region=target_region)
     edges_raw = db_get_all_edges()
@@ -128,8 +156,19 @@ def run_simulation(
 ):
     """
     Executes multi-sector cascade propagation using NetworkX.
-    Synchronizes hazard shock, time degradation, and dependent service failures.
+    Enforces server-side district/region isolation against caller credentials.
     """
+    enforce_scope_access(principal, target_region=req.region, request=request, resource_id=str(req.region))
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is not None:
+        all_region_map = {a["id"]: a.get("region", "") for a in db_get_all_assets()}
+        ref_ids = list(req.manual_fault_ids or []) + list(req.repaired_ids or [])
+        if req.manual_fault_id:
+            ref_ids.append(req.manual_fault_id)
+        enforce_asset_ids_scope(principal, ref_ids, all_region_map, request=request)
+        for inc in (req.custom_incidents or []):
+            enforce_scope_access(principal, target_region=inc.region, request=request, resource_id=inc.id)
+
     res = _execute_simulation(req)
     db_log_simulation_run(
         scenario_id=req.scenario_id,
@@ -161,6 +200,17 @@ def step_simulation(
     principal: dict = Depends(resolve_principal),
 ):
     """Advances the simulation clock by delta_hours (clamped at 24h) and recalculates cascades."""
+    enforce_scope_access(principal, target_region=req.region, request=request, resource_id=str(req.region))
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is not None:
+        all_region_map = {a["id"]: a.get("region", "") for a in db_get_all_assets()}
+        ref_ids = list(req.manual_fault_ids or []) + list(req.repaired_ids or [])
+        if req.manual_fault_id:
+            ref_ids.append(req.manual_fault_id)
+        enforce_asset_ids_scope(principal, ref_ids, all_region_map, request=request)
+        for inc in (req.custom_incidents or []):
+            enforce_scope_access(principal, target_region=inc.region, request=request, resource_id=inc.id)
+
     next_hour = min(24, req.time_hour + req.delta_hours)
     stepped_req = req.model_copy(update={"time_hour": next_hour})
     res = _execute_simulation(stepped_req)
@@ -184,6 +234,7 @@ def reset_simulation(
     principal: dict = Depends(resolve_principal),
 ):
     """Restores the selected region to the 100% nominal baseline state at T+0h."""
+    enforce_scope_access(principal, target_region=region, request=request, resource_id=str(region or ""))
     res = _execute_simulation(SimulationRequest(scenario_id="normal", region=region, time_hour=0))
     db_write_audit_log(
         actor_username=principal["username"],

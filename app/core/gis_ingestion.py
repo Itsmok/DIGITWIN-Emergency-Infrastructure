@@ -215,6 +215,7 @@ def validate_geojson_payload(
             "dataset_version": dataset_version,
             "layer_type": layer_type,
             "crs": norm_crs,
+            "districts": sorted({f["district"] for f in valid_features if f.get("district")}),
             "validated_at_utc": datetime.now(timezone.utc).isoformat(),
             "is_authorized_demo_template": True,
         },

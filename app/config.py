@@ -34,6 +34,9 @@ class Settings:
     TOKEN_TTL_MINUTES: int = max(5, int(os.getenv("DIGITWIN_TOKEN_TTL_MINUTES", "480")))
     RATE_LIMIT_RPM: int = max(30, int(os.getenv("DIGITWIN_RATE_LIMIT_RPM", "240")))
     BOOTSTRAP_USERS_JSON: str = os.getenv("DIGITWIN_BOOTSTRAP_USERS_JSON", "").strip()
+    REDIS_URL: str = os.getenv("REDIS_URL", "").strip()
+    REQUIRE_REDIS_IN_STRICT: bool = os.getenv("DIGITWIN_REQUIRE_REDIS", "false").strip().lower() in ("1", "true", "yes")
+    WORKERS: int = max(1, int(os.getenv("UVICORN_WORKERS", os.getenv("WEB_CONCURRENCY", "1"))))
 
     # CORS Origins (Explicit allowlist avoids wildcard + credentials anti-pattern)
     CORS_ORIGINS: List[str] = _parse_origins(
@@ -42,6 +45,34 @@ class Settings:
             "http://localhost:8000,http://127.0.0.1:8000,https://digitwin-emergency.netlify.app",
         )
     )
+
+    def is_postgres(self) -> bool:
+        url = os.getenv("DATABASE_URL", self.DATABASE_URL).strip().lower()
+        return url.startswith("postgresql://") or url.startswith("postgres://") or url.startswith("postgresql+psycopg://")
+
+    def validate_startup_security(self) -> None:
+        """
+        Fail-closed security guard executed on application startup.
+        Strict institutional pilot mode refuses boot without an explicit 32+ char secret,
+        safe CORS policy, or shared Redis when multi-worker or explicitly required.
+        """
+        if self.AUTH_MODE != "strict":
+            return
+
+        env_secret = os.getenv("DIGITWIN_SECRET_KEY", "").strip()
+        if not self.HAS_CONFIGURED_SECRET or len(self.SECRET_KEY) < 32:
+            if not env_secret or len(env_secret) < 32:
+                raise RuntimeError(
+                    "DIGITWIN_AUTH_MODE=strict requires DIGITWIN_SECRET_KEY (>= 32 characters) in environment."
+                )
+
+        if any(origin.strip() == "*" for origin in self.CORS_ORIGINS):
+            raise RuntimeError("DIGITWIN_AUTH_MODE=strict forbids wildcard '*' in DIGITWIN_CORS_ORIGINS.")
+
+        if (self.WORKERS > 1 or self.REQUIRE_REDIS_IN_STRICT) and not self.REDIS_URL:
+            raise RuntimeError(
+                "DIGITWIN_AUTH_MODE=strict with multiple workers or DIGITWIN_REQUIRE_REDIS=true requires REDIS_URL."
+            )
 
 
 settings = Settings()

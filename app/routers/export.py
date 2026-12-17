@@ -9,7 +9,7 @@ import csv
 import html
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, Request, Response
-from app.core.security import get_client_ip, resolve_principal
+from app.core.security import enforce_scope_access, get_client_ip, resolve_principal
 from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
 from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
 from app.core.optimizer import RecoveryOptimizer
@@ -66,6 +66,7 @@ def export_assets_csv(
     principal: dict = Depends(resolve_principal),
 ):
     """Downloads comprehensive disaster assessment and prioritized recovery report as CSV."""
+    enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
     scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
     db_write_audit_log(
         actor_username=principal["username"],
@@ -190,6 +191,7 @@ def export_report_html(
     principal: dict = Depends(resolve_principal),
 ):
     """Renders an executive print-ready HTML disaster assessment report (suitable for Print -> PDF)."""
+    enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
     scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
     db_write_audit_log(
         actor_username=principal["username"],

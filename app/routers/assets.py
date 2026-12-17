@@ -5,28 +5,46 @@ Endpoints for asset inspection, regional filtering, and physical fault injection
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from typing import List, Optional
-from app.core.security import get_client_ip, require_roles, resolve_principal
+from app.core.security import (
+    enforce_scope_access,
+    get_client_ip,
+    normalize_scope_token,
+    parse_allowed_scopes,
+    require_roles,
+    resolve_principal,
+)
 from app.database import db_get_all_assets, db_get_asset, db_update_asset, db_write_audit_log
 from app.schemas import AssetOut
 
 router = APIRouter(prefix="/assets", tags=["Assets"])
 
+
 @router.get("", response_model=List[AssetOut])
 def list_assets(
+    request: Request,
     sector: Optional[str] = Query(None, description="Filter by sector (PWR, WTR, MED, TEL, TRN)"),
     region: Optional[str] = Query(None, description="Filter by geographic region (bhimavaram, palakollu)"),
     principal: dict = Depends(resolve_principal),
 ):
-    """Retrieves all municipal infrastructure assets, with optional sector and region filtering."""
-    return db_get_all_assets(sector=sector, region=region)
+    """Retrieves municipal infrastructure assets enforced against caller's jurisdiction scope."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if region is not None:
+        enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
+    assets = db_get_all_assets(sector=sector, region=region)
+    if allowed is not None:
+        assets = [a for a in assets if normalize_scope_token(a.get("region")) in allowed]
+    return assets
+
 
 @router.get("/{asset_id}", response_model=AssetOut)
-def get_asset(asset_id: str, principal: dict = Depends(resolve_principal)):
+def get_asset(asset_id: str, request: Request, principal: dict = Depends(resolve_principal)):
     """Inspects telemetry, operational capacity, and backup fuel gauge of a single infrastructure node."""
     asset = db_get_asset(asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
+    enforce_scope_access(principal, target_region=asset.get("region"), request=request, resource_id=asset_id)
     return asset
+
 
 @router.post("/{asset_id}/fault", response_model=AssetOut)
 def toggle_manual_fault(
@@ -38,6 +56,7 @@ def toggle_manual_fault(
     asset = db_get_asset(asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
+    enforce_scope_access(principal, target_region=asset.get("region"), request=request, resource_id=asset_id)
 
     if asset["status"] == "operational":
         updated = db_update_asset(
@@ -80,6 +99,7 @@ def repair_asset(
     asset = db_get_asset(asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
+    enforce_scope_access(principal, target_region=asset.get("region"), request=request, resource_id=asset_id)
 
     updated = db_update_asset(
         asset_id,

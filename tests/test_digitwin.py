@@ -718,4 +718,112 @@ def test_legitimate_feedback_cycle_simulation():
     assert res_t4["resilience_score"] == 0.0
 
 
+def test_strict_startup_secret_fail_closed():
+    """Verifies strict mode refuses startup without a >=32 char DIGITWIN_SECRET_KEY or with wildcard CORS."""
+    import os
+    import pytest
+    from app.config import Settings
+
+    s = Settings()
+    old_env = os.environ.get("DIGITWIN_SECRET_KEY")
+    try:
+        os.environ.pop("DIGITWIN_SECRET_KEY", None)
+        s.AUTH_MODE = "strict"
+        s.HAS_CONFIGURED_SECRET = False
+        s.SECRET_KEY = "ephemeral-not-env-configured-32chars!!"
+        with pytest.raises(RuntimeError, match="DIGITWIN_SECRET_KEY"):
+            s.validate_startup_security()
+
+        s.HAS_CONFIGURED_SECRET = True
+        s.SECRET_KEY = "short"
+        with pytest.raises(RuntimeError, match="DIGITWIN_SECRET_KEY"):
+            s.validate_startup_security()
+
+        s.SECRET_KEY = "X" * 40
+        s.CORS_ORIGINS = ["*"]
+        with pytest.raises(RuntimeError, match="wildcard"):
+            s.validate_startup_security()
+
+        s.CORS_ORIGINS = ["https://pilot.apsdma.example"]
+        s.WORKERS = 2
+        s.REDIS_URL = ""
+        with pytest.raises(RuntimeError, match="REDIS_URL"):
+            s.validate_startup_security()
+
+        s.REDIS_URL = "redis://redis:6379/0"
+        s.validate_startup_security()
+    finally:
+        if old_env is not None:
+            os.environ["DIGITWIN_SECRET_KEY"] = old_env
+        else:
+            os.environ.pop("DIGITWIN_SECRET_KEY", None)
+
+
+def test_district_scope_isolation_all_endpoints():
+    """Enforces server-side district_scope across assets, simulation, optimizer, exports, and GIS routes."""
+    from fastapi.testclient import TestClient
+    from app.core.security import create_access_token
+    from main import app
+
+    client = TestClient(app)
+    bhm_tok = create_access_token("op_bhm", "district_operator", district_scope="bhimavaram")
+    kr_tok = create_access_token("op_kr", "district_operator", district_scope="Krishna")
+    wg_tok = create_access_token("op_wg", "district_operator", district_scope="West Godavari")
+
+    # Seed foreign GIS dataset ("Krishna") with West Godavari ("West Godavari") dataset using admin token
+    adm_tok = create_access_token("adm_all", "apsdma_admin", district_scope="all")
+    res_kr_import = client.post("/api/v1/gis/import/geojson", json={
+        "dataset_name": "Krishna Substations",
+        "source_department": "APTRANSCO",
+        "dataset_version": "1.0",
+        "layer_type": "power_infrastructure",
+        "crs": "EPSG:4326",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "id": "kr-1", "properties": {"name": "[SYN] Krishna Sub", "sector": "PWR", "district": "Krishna"}, "geometry": {"type": "Point", "coordinates": [80.64, 16.51]}}],
+        },
+    }, headers={"Authorization": f"Bearer {adm_tok}"})
+    assert res_kr_import.status_code == 201
+    kr_ds_id = res_kr_import.json()["dataset"]["id"]
+
+    # Bhimavaram operator: allowed on bhimavaram, 403 on palakollu & all across all endpoints
+    assert client.get("/api/v1/assets?region=bhimavaram", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 200
+    assert len(client.get("/api/v1/assets", headers={"Authorization": f"Bearer {bhm_tok}"}).json()) == 22
+    assert client.get("/api/v1/assets?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.get("/api/v1/assets?region=all", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.get("/api/v1/assets/pwr-pk-1", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/assets/pwr-pk-1/fault", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/assets/pwr-pk-1/repair", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+
+    assert client.get("/api/v1/simulation/edges?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    bhm_edges = client.get("/api/v1/simulation/edges", headers={"Authorization": f"Bearer {bhm_tok}"}).json()
+    assert len(bhm_edges) == 30
+    assert client.get("/api/v1/simulation/validate-topology?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "palakollu", "time_hour": 0}, headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "bhimavaram", "manual_fault_ids": ["pwr-pk-1"], "time_hour": 0}, headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/simulation/step", json={"scenario_id": "flood", "region": "palakollu", "time_hour": 0, "delta_hours": 1}, headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/simulation/reset?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+
+    assert client.post("/api/v1/optimizer/solve?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/optimizer/solve?region=bhimavaram&fault_ids=pwr-pk-1", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.post("/api/v1/optimizer/compare?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+
+    assert client.get("/api/v1/export/report/csv?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.get("/api/v1/export/report/html?region=palakollu", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 403
+    assert client.get("/api/v1/export/report/csv?region=bhimavaram", headers={"Authorization": f"Bearer {bhm_tok}"}).status_code == 200
+
+    # GIS district isolation: Krishna operator sees Krishna, blocked from West Godavari & foreign datasets
+    assert client.get("/api/v1/gis/features?district=West%20Godavari", headers={"Authorization": f"Bearer {kr_tok}"}).status_code == 403
+    assert client.get(f"/api/v1/gis/features?dataset_id={kr_ds_id}", headers={"Authorization": f"Bearer {wg_tok}"}).status_code == 403
+    kr_datasets = client.get("/api/v1/gis/datasets", headers={"Authorization": f"Bearer {kr_tok}"}).json()
+    assert any(d["id"] == kr_ds_id for d in kr_datasets)
+    assert len(client.get("/api/v1/gis/datasets", headers={"Authorization": f"Bearer {wg_tok}"}).json()) == 0 or all(
+        d["id"] != kr_ds_id for d in client.get("/api/v1/gis/datasets", headers={"Authorization": f"Bearer {wg_tok}"}).json()
+    )
+    assert client.post("/api/v1/gis/import/csv", json={
+        "dataset_name": "WG Try By KR", "source_department": "APTRANSCO", "layer_type": "power_infrastructure",
+        "crs": "EPSG:4326", "csv_content": "feature_id,name,sector,lat,lng,district\nwgx1,S1,PWR,16.5,81.5,West Godavari\n",
+    }, headers={"Authorization": f"Bearer {kr_tok}"}).status_code == 403
+
+
 

@@ -13,10 +13,11 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from collections import defaultdict, deque
-from typing import Callable, Dict, Iterable, Optional, Tuple
+from typing import Callable, Dict, Iterable, Optional, Set, Tuple
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -212,6 +213,102 @@ def require_roles(*allowed_roles: str, strict_admin: bool = False) -> Callable:
         return principal
 
     return _checker
+
+
+def normalize_scope_token(val: Optional[str]) -> str:
+    """Normalizes region or district strings for strict server-side jurisdiction comparison."""
+    return re.sub(r"[^a-z0-9]+", "_", (val or "").strip().lower()).strip("_")
+
+
+def parse_allowed_scopes(district_scope: Optional[str]) -> Optional[Set[str]]:
+    """
+    Returns None when principal holds unrestricted statewide access ('all'),
+    otherwise returns the exact set of normalized allowed jurisdiction tokens.
+    """
+    raw = (district_scope or "all").strip()
+    if not raw:
+        return set()
+    tokens = {normalize_scope_token(part) for part in raw.split(",") if normalize_scope_token(part)}
+    if not tokens or "all" in tokens or "state" in tokens or "*" in raw:
+        if raw.lower() in ("all", "*", "state") or "all" in tokens:
+            return None
+    return tokens
+
+
+def is_scope_permitted(
+    principal: Dict[str, str],
+    target_region: Optional[str] = None,
+    target_district: Optional[str] = None,
+) -> bool:
+    """Checks whether caller's district_scope authorizes access to target region/district."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is None:
+        return True
+    if not allowed:
+        return False
+
+    reg_norm = normalize_scope_token(target_region)
+    dist_norm = normalize_scope_token(target_district)
+
+    if reg_norm in ("all", "state"):
+        return False
+    if dist_norm in ("all", "state"):
+        return False
+
+    if reg_norm and dist_norm:
+        return reg_norm in allowed or dist_norm in allowed
+    if reg_norm:
+        return reg_norm in allowed
+    if dist_norm:
+        return dist_norm in allowed
+    return False
+
+
+def enforce_scope_access(
+    principal: Dict[str, str],
+    target_region: Optional[str] = None,
+    target_district: Optional[str] = None,
+    request: Optional[Request] = None,
+    resource_id: str = "",
+) -> None:
+    """Enforces district/region authorization server-side and audit-logs every violation."""
+    if is_scope_permitted(principal, target_region=target_region, target_district=target_district):
+        return
+    scope = principal.get("district_scope", "")
+    req_target = target_district or target_region or "unspecified"
+    try:
+        db_write_audit_log(
+            actor_username=principal.get("username", "anonymous"),
+            actor_role=principal.get("role", "anonymous"),
+            action="RBAC_DENIED",
+            resource_type="jurisdiction_scope",
+            resource_id=str(resource_id or req_target)[:128],
+            outcome="DENIED",
+            client_ip=get_client_ip(request),
+            details=f"District scope '{scope}' denied access to jurisdiction '{req_target}'",
+        )
+    except Exception:
+        pass
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Access denied: account jurisdiction scope '{scope}' cannot access '{req_target}'.",
+    )
+
+
+def enforce_asset_ids_scope(
+    principal: Dict[str, str],
+    asset_ids: Iterable[str],
+    asset_region_map: Dict[str, str],
+    request: Optional[Request] = None,
+) -> None:
+    """Rejects requests referencing assets outside the caller's authorized district_scope."""
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is None:
+        return
+    for aid in asset_ids:
+        reg = asset_region_map.get(aid)
+        if reg is not None:
+            enforce_scope_access(principal, target_region=reg, request=request, resource_id=aid)
 
 
 class LoginAttemptTracker:
