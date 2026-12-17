@@ -751,6 +751,11 @@ def test_strict_startup_secret_fail_closed():
             s.validate_startup_security()
 
         s.REDIS_URL = "redis://redis:6379/0"
+        with pytest.raises(RuntimeError, match="REDIS_URL|Redis"):
+            s.validate_startup_security()
+
+        s.WORKERS = 1
+        s.REDIS_URL = ""
         s.validate_startup_security()
     finally:
         if old_env is not None:
@@ -824,6 +829,109 @@ def test_district_scope_isolation_all_endpoints():
         "dataset_name": "WG Try By KR", "source_department": "APTRANSCO", "layer_type": "power_infrastructure",
         "crs": "EPSG:4326", "csv_content": "feature_id,name,sector,lat,lng,district\nwgx1,S1,PWR,16.5,81.5,West Godavari\n",
     }, headers={"Authorization": f"Bearer {kr_tok}"}).status_code == 403
+
+
+def test_redis_shared_multiworker_rate_limit_lockout_and_fail_closed():
+    """Verifies cross-worker shared rate limit, brute-force lockout, JTI cache, and strict fail-closed 503."""
+    import time
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from app.core.redis_store import SharedSecurityStore
+    from app.core.security import LoginAttemptTracker, RateLimitMiddleware
+
+    class InMemoryRedisStub:
+        def __init__(self):
+            self.kv = {}
+            self.exp = {}
+
+        def _prune(self, key):
+            if key in self.exp and time.monotonic() >= self.exp[key]:
+                self.kv.pop(key, None)
+                self.exp.pop(key, None)
+
+        def ping(self):
+            return True
+
+        def incr(self, key):
+            self._prune(key)
+            val = int(self.kv.get(key, 0)) + 1
+            self.kv[key] = str(val)
+            return val
+
+        def expire(self, key, ttl):
+            self.exp[key] = time.monotonic() + ttl
+            return True
+
+        def ttl(self, key):
+            self._prune(key)
+            if key not in self.exp:
+                return -1
+            return max(1, int(self.exp[key] - time.monotonic()))
+
+        def get(self, key):
+            self._prune(key)
+            return self.kv.get(key)
+
+        def setex(self, key, ttl, val):
+            self.kv[key] = str(val)
+            self.exp[key] = time.monotonic() + ttl
+            return True
+
+        def delete(self, key):
+            self.kv.pop(key, None)
+            self.exp.pop(key, None)
+            return 1
+
+    redis_stub = InMemoryRedisStub()
+    worker1_store = SharedSecurityStore(client=redis_stub)
+    worker2_store = SharedSecurityStore(client=redis_stub)
+
+    # Simulate two independent Uvicorn workers sharing one Redis backend
+    app_w1 = FastAPI()
+    app_w1.add_middleware(RateLimitMiddleware, max_requests_per_minute=3, store=worker1_store)
+    app_w1.get("/api/v1/ping")(lambda: {"worker": 1})
+
+    app_w2 = FastAPI()
+    app_w2.add_middleware(RateLimitMiddleware, max_requests_per_minute=3, store=worker2_store)
+    app_w2.get("/api/v1/ping")(lambda: {"worker": 2})
+
+    c1, c2 = TestClient(app_w1), TestClient(app_w2)
+    assert c1.get("/api/v1/ping").status_code == 200
+    assert c2.get("/api/v1/ping").status_code == 200
+    assert c1.get("/api/v1/ping").status_code == 200
+    throttled = c2.get("/api/v1/ping")
+    assert throttled.status_code == 429
+    assert "retry-after" in throttled.headers
+
+    # Cross-worker login lockout: 3 failures on Worker 1 + 2 failures on Worker 2 locks across both
+    t1 = LoginAttemptTracker(max_failures=5, window_seconds=300, lockout_seconds=60, store=worker1_store)
+    t2 = LoginAttemptTracker(max_failures=5, window_seconds=300, lockout_seconds=60, store=worker2_store)
+    assert t1.record_failure("pilot_op", "10.0.0.5") == 0
+    assert t1.record_failure("pilot_op", "10.0.0.5") == 0
+    assert t1.record_failure("pilot_op", "10.0.0.5") == 0
+    assert t2.record_failure("pilot_op", "10.0.0.5") == 0
+    assert t2.record_failure("pilot_op", "10.0.0.5") == 60
+    assert t1.check_locked("pilot_op", "10.0.0.5") > 0
+
+    # Revoked JTI cached by Worker 1 is visible immediately to Worker 2
+    worker1_store.cache_revoked_jti("jti-xyz", int(time.time()) + 300, int(time.time()))
+    assert worker2_store.is_jti_cached_revoked("jti-xyz") is True
+
+    # Fail-closed check when Redis errors out in strict mode
+    class BrokenRedis:
+        def incr(self, key):
+            raise ConnectionError("Redis unreachable")
+
+    old_mode = settings.AUTH_MODE
+    try:
+        settings.AUTH_MODE = "strict"
+        app_broken = FastAPI()
+        app_broken.add_middleware(RateLimitMiddleware, max_requests_per_minute=5, store=SharedSecurityStore(client=BrokenRedis()))
+        app_broken.get("/api/v1/ping")(lambda: {"ok": True})
+        assert TestClient(app_broken).get("/api/v1/ping").status_code == 503
+    finally:
+        settings.AUTH_MODE = old_mode
 
 
 

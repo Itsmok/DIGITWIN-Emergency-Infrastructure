@@ -26,7 +26,7 @@ from app.config import settings
 from app.database import init_db, db_seed_if_empty, db_bootstrap_env_users, db_get_health_diagnostics
 from app.seed_data import SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS
 from app.core.optimizer import ORTOOLS_AVAILABLE
-from app.core.security import SecurityHeadersMiddleware, RateLimitMiddleware, hash_password
+from app.core.security import SecurityHeadersMiddleware, RateLimitMiddleware, hash_password, shared_store
 from app.routers import assets, simulation, optimizer, export, auth, gis
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -34,8 +34,16 @@ logger = logging.getLogger("digitwin")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Validates strict startup security and initializes database, seeds, and RBAC accounts on boot."""
+    """Validates strict startup security and initializes database, Redis, seeds, and RBAC accounts on boot."""
     settings.validate_startup_security()
+    if settings.REDIS_URL:
+        try:
+            shared_store.url = settings.REDIS_URL
+            shared_store.connect()
+        except Exception as exc:
+            if settings.AUTH_MODE == "strict":
+                raise RuntimeError(f"Redis connection failed in strict mode: {exc}") from exc
+            logger.warning("Redis unavailable in demo mode (%s); falling back to process-local rate limit.", exc)
     init_db()
     db_seed_if_empty(SEED_ASSETS, SEED_EDGES, SEED_SCENARIOS)
     bootstrapped = db_bootstrap_env_users(hash_password)
@@ -107,6 +115,7 @@ def health_check():
         "mode": "FastAPI Microservice",
         "auth_mode": settings.AUTH_MODE,
         "ortools_available": ORTOOLS_AVAILABLE,
+        "shared_rate_limit_backend": "redis" if shared_store.is_enabled() else "in_memory",
         "database": db_diag,
     }
 

@@ -25,9 +25,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
 from app.config import settings
+from app.core.redis_store import SharedSecurityStore
 from app.database import db_is_token_revoked, db_write_audit_log
 
 logger = logging.getLogger("digitwin.security")
+shared_store = SharedSecurityStore(url=settings.REDIS_URL)
 
 # Role definitions ordered logically from lowest to highest administrative privilege
 VALID_ROLES = (
@@ -125,6 +127,15 @@ def decode_access_token(token: str) -> Dict[str, str]:
             raise ValueError("Token expired")
         if payload.get("role") not in VALID_ROLES:
             raise ValueError("Invalid role claim")
+        if shared_store.is_enabled():
+            try:
+                if shared_store.is_jti_cached_revoked(payload.get("jti", "")):
+                    raise ValueError("Token has been revoked")
+            except ValueError:
+                raise
+            except Exception as exc:
+                if settings.AUTH_MODE == "strict":
+                    raise ValueError("Shared security store unavailable") from exc
         if db_is_token_revoked(payload.get("jti", "")):
             raise ValueError("Token has been revoked")
         return payload
@@ -312,20 +323,35 @@ def enforce_asset_ids_scope(
 
 
 class LoginAttemptTracker:
-    """Sliding-window brute-force throttle locking repeated failed login attempts."""
+    """Sliding-window brute-force throttle backed by Redis when configured, else process memory."""
 
-    def __init__(self, max_failures: int = 5, window_seconds: int = 300, lockout_seconds: int = 60):
+    def __init__(self, max_failures: int = 5, window_seconds: int = 300, lockout_seconds: int = 60, store: Optional[SharedSecurityStore] = None):
         self.max_failures = max_failures
         self.window_seconds = window_seconds
         self.lockout_seconds = lockout_seconds
+        self._store = store
         self._failures: Dict[str, deque] = defaultdict(deque)
         self._locked_until: Dict[str, float] = {}
+
+    def _active_store(self) -> SharedSecurityStore:
+        return self._store if self._store is not None else shared_store
 
     def _key(self, username: str, client_ip: str) -> str:
         return f"{username.lower()}|{client_ip}"
 
     def check_locked(self, username: str, client_ip: str) -> int:
         key = self._key(username, client_ip)
+        store = self._active_store()
+        if store.is_enabled():
+            try:
+                rem = store.check_login_locked(key)
+                return rem or 0
+            except Exception as exc:
+                if settings.AUTH_MODE == "strict":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Distributed authentication lock store unavailable.",
+                    ) from exc
         now = time.monotonic()
         until = self._locked_until.get(key, 0.0)
         if until > now:
@@ -335,6 +361,22 @@ class LoginAttemptTracker:
 
     def record_failure(self, username: str, client_ip: str) -> int:
         key = self._key(username, client_ip)
+        store = self._active_store()
+        if store.is_enabled():
+            try:
+                rem = store.record_login_failure(
+                    key,
+                    max_failures=self.max_failures,
+                    window_seconds=self.window_seconds,
+                    lockout_seconds=self.lockout_seconds,
+                )
+                return rem or 0
+            except Exception as exc:
+                if settings.AUTH_MODE == "strict":
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Distributed authentication lock store unavailable.",
+                    ) from exc
         now = time.monotonic()
         dq = self._failures[key]
         while dq and (now - dq[0]) > self.window_seconds:
@@ -347,6 +389,12 @@ class LoginAttemptTracker:
 
     def clear(self, username: str, client_ip: str) -> None:
         key = self._key(username, client_ip)
+        store = self._active_store()
+        if store.is_enabled():
+            try:
+                store.clear_login_failures(key)
+            except Exception:
+                pass
         self._failures.pop(key, None)
         self._locked_until.pop(key, None)
 
@@ -379,11 +427,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """In-memory per-IP sliding-window rate limiter protecting /api/v1/* endpoints."""
+    """Per-IP sliding/shared rate limiter backed by Redis when enabled, else process memory."""
 
-    def __init__(self, app, max_requests_per_minute: int = 240):
+    def __init__(self, app, max_requests_per_minute: int = 240, store: Optional[SharedSecurityStore] = None):
         super().__init__(app)
         self.max_rpm = max_requests_per_minute
+        self._store = store
         self._hits: Dict[str, deque] = defaultdict(deque)
 
     async def dispatch(self, request: Request, call_next) -> Response:
@@ -392,6 +441,24 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_key = get_client_ip(request)
+        active_store = self._store if self._store is not None else shared_store
+        if active_store.is_enabled():
+            try:
+                retry_after = active_store.check_rate_limit(client_key, self.max_rpm, window_seconds=60)
+                if retry_after:
+                    return JSONResponse(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        content={"detail": "Shared rate limit exceeded. Retry after cooldown window."},
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                return await call_next(request)
+            except Exception:
+                if settings.AUTH_MODE == "strict":
+                    return JSONResponse(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        content={"detail": "Distributed rate limiter backend unavailable."},
+                    )
+
         now = time.monotonic()
         bucket = self._hits[client_key]
         while bucket and (now - bucket[0]) > 60.0:

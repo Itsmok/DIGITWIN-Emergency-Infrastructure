@@ -74,5 +74,11 @@ class Settings:
                 "DIGITWIN_AUTH_MODE=strict with multiple workers or DIGITWIN_REQUIRE_REDIS=true requires REDIS_URL."
             )
 
+        if self.REDIS_URL:
+            from app.core.redis_store import SharedSecurityStore
+            store = SharedSecurityStore(url=self.REDIS_URL)
+            if not store.ping():
+                raise RuntimeError("DIGITWIN_AUTH_MODE=strict failed Redis health check.")
+
 
 settings = Settings()

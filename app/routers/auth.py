@@ -19,6 +19,7 @@ from app.core.security import (
     login_tracker,
     require_roles,
     resolve_principal,
+    shared_store,
     verify_password,
 )
 from app.database import db_get_audit_logs, db_get_user, db_list_users, db_revoke_token, db_upsert_user, db_write_audit_log
@@ -140,6 +141,11 @@ def logout(
     exp = int(claims.get("exp", 0))
     if jti:
         db_revoke_token(jti, exp)
+        if shared_store.is_enabled():
+            try:
+                shared_store.cache_revoked_jti(jti, exp, int(claims.get("iat", 0)))
+            except Exception:
+                pass
     db_write_audit_log(
         actor_username=claims["sub"],
         actor_role=claims["role"],
