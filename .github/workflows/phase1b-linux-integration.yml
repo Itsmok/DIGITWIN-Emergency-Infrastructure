@@ -67,9 +67,10 @@ jobs:
           UVICORN_WORKERS=2
           DIGITWIN_AUTH_MODE=strict
           DIGITWIN_SECRET_KEY=${CI_SECRET_KEY}
+          DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=true
           REDIS_URL=redis://redis:6379/0
           DIGITWIN_REQUIRE_REDIS=true
-          DIGITWIN_RATE_LIMIT_RPM=60
+          DIGITWIN_RATE_LIMIT_RPM=120
           DIGITWIN_CORS_ORIGINS=https://localhost,https://127.0.0.1
           POSTGRES_DB=digitwin
           POSTGRES_USER=digitwin_app
@@ -93,10 +94,11 @@ jobs:
           docker compose config -q
           docker compose build --no-cache digitwin
 
-      - name: Start full Compose stack & wait for healthy services
+      - name: Start full Compose stack & enforce strict health readiness
         run: |
           set -euo pipefail
           docker compose up -d
+          READY="False"
           for i in $(seq 1 30); do
             READY=$(docker compose ps --format json | python3 -c 'import sys, json; raw=sys.stdin.read().strip(); rows=(json.loads(raw) if raw.startswith("[") else [json.loads(l) for l in raw.splitlines() if l.strip()]) if raw else []; print(all(r.get("Health")=="healthy" for r in rows) and len(rows)==4)')
             if [ "$READY" = "True" ]; then
@@ -105,6 +107,11 @@ jobs:
             sleep 2
           done
           docker compose ps | tee ci-artifacts/compose_ps.txt
+          if [ "$READY" != "True" ]; then
+            echo "ERROR: Not all Compose services reached healthy state"
+            docker compose logs --no-color --tail=150
+            exit 1
+          fi
           docker compose exec -T digitwin sh -c "ps aux | grep -i uvicorn | grep -v grep" | tee ci-artifacts/uvicorn_workers.txt
 
       - name: Verify host port isolation & internal network egress block
@@ -114,7 +121,6 @@ jobs:
           ! ss -tln | grep -E ":(8000|5432|6379)\s"
           ss -tln | grep -E ":80\s"
           ss -tln | grep -E ":443\s"
-          # Confirm digitwin container has no outbound internet egress on internal network
           docker compose exec -T digitwin python3 -c "import socket, sys; s=socket.socket(); s.settimeout(2); rc=s.connect_ex(('1.1.1.1', 443)); sys.exit(0 if rc != 0 else 1)"
 
       - name: Verify HTTPS TLS handshake & security headers
@@ -123,48 +129,104 @@ jobs:
           openssl s_client -connect 127.0.0.1:443 -servername localhost </dev/null 2>/dev/null | grep -E "Protocol|Cipher|Verify return code" | tee ci-artifacts/tls_handshake.txt
           curl -kfsSI https://127.0.0.1/api/health | tee ci-artifacts/https_headers.txt
 
-      - name: Run live multi-worker, PostGIS, Redis, OR-Tools CBC & Nginx integration checks
+      - name: Explicit OR-Tools CBC MIP solver verification inside Linux container
+        run: |
+          set -euo pipefail
+          docker compose exec -T digitwin python3 - <<'PY' | tee ci-artifacts/ortools_cbc_verify.txt
+          from ortools.linear_solver import pywraplp
+          solver = pywraplp.Solver.CreateSolver("CBC")
+          assert solver is not None, "CBC solver is unavailable in container"
+          # Weighted knapsack trap where greedy ratio fails: capacity=10, weights=[6,5,5], values=[61,50,50]
+          x0 = solver.BoolVar("x0")
+          x1 = solver.BoolVar("x1")
+          x2 = solver.BoolVar("x2")
+          solver.Add(6 * x0 + 5 * x1 + 5 * x2 <= 10)
+          solver.Maximize(61 * x0 + 50 * x1 + 50 * x2)
+          status = solver.Solve()
+          assert status == pywraplp.Solver.OPTIMAL, f"Expected OPTIMAL status, got {status}"
+          obj = round(solver.Objective().Value(), 4)
+          assert obj == 100.0, f"Expected CBC optimal 100.0, got {obj}"
+          assert x0.solution_value() < 0.5 and x1.solution_value() > 0.5 and x2.solution_value() > 0.5
+          print(f"OR-Tools CBC verified directly: status=OPTIMAL, obj={obj}, x=[0,1,1]")
+          PY
+
+      - name: Run live multi-worker, PostGIS, Redis, OR-Tools & Nginx integration checks
         run: |
           set -euo pipefail
           set -a; source ci-secrets.env; set +a
-          python3 scripts/verify_live_stack.py --phase main \
-            --admin-pass "$CI_ADMIN_PASS" \
-            --op-pass "$CI_OP_PASS" \
-            --rpm-limit 60 | tee ci-artifacts/live_stack_main.txt
+          export CI_ADMIN_PASS CI_OP_PASS
+          python3 scripts/verify_live_stack.py --phase main --rpm-limit 120 | tee ci-artifacts/live_stack_main.txt
 
-      - name: Verify PostgreSQL/PostGIS versions, GIS SRID 4326, audit immutability, rollback & backup-restore
+      - name: Verify PostgreSQL/PostGIS versions, GIS geometries, audit immutability, TX rollback, migration rollback & pg_dump restore
         run: |
           set -euo pipefail
           set -a; source <(grep -E '^(POSTGRES_DB|POSTGRES_USER|POSTGRES_PASSWORD)=' .env); set +a
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
             "SELECT PostGIS_Lib_Version() AS postgis, version, applied_at FROM schema_migrations;" | tee ci-artifacts/postgis_version.txt
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-            "SELECT COUNT(*) AS assets, COUNT(DISTINCT ST_SRID(geom)) AS srid_cnt, MIN(ST_SRID(geom)) AS srid FROM assets;"
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-            "SELECT feature_id, ST_SRID(geom) FROM imported_features;"
-          # Verify Postgres audit_logs append-only trigger aborts UPDATE/DELETE
-          if docker compose exec -T postgis psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM audit_logs;" 2>/dev/null; then
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+            "SELECT geometry_type, ST_GeometryType(geom), ST_SRID(geom) FROM imported_features ORDER BY geometry_type;" | tee ci-artifacts/postgis_geometries.txt
+
+          # Test BOTH UPDATE and DELETE immutability enforcement on audit_logs
+          if docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE audit_logs SET outcome='TAMPERED' WHERE id=(SELECT MIN(id) FROM audit_logs);" 2>/dev/null; then
+            echo "ERROR: audit_logs UPDATE unexpectedly succeeded" && exit 1
+          fi
+          if docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM audit_logs WHERE id=(SELECT MIN(id) FROM audit_logs);" 2>/dev/null; then
             echo "ERROR: audit_logs DELETE unexpectedly succeeded" && exit 1
           fi
-          # Verify rollback & reapply cleanly on a disposable DB
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE digitwin_mig_test;"
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d digitwin_mig_test -f /docker-entrypoint-initdb.d/001_postgis_schema.sql
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d digitwin_mig_test -f /app/migrations/002_rollback.sql
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d digitwin_mig_test -f /docker-entrypoint-initdb.d/001_postgis_schema.sql
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE digitwin_mig_test;"
+
+          # Real PostgreSQL transaction rollback verification
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<'SQL' | tee ci-artifacts/pg_tx_rollback.txt
+          BEGIN;
+          INSERT INTO gis_datasets (id, dataset_name, source_department, dataset_version, layer_type, crs, feature_count, validation_status, provenance_json, created_by)
+          VALUES ('tx-rollback-id', 'RollbackTest', 'Audit', '1.0', 'power_infrastructure', 'EPSG:4326', 0, 'VALIDATED', '{}'::jsonb, 'ci');
+          ROLLBACK;
+          SELECT COUNT(*) AS rolled_back_rows FROM gis_datasets WHERE id = 'tx-rollback-id';
+          SQL
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) FROM gis_datasets WHERE id = 'tx-rollback-id';" | grep -qx "0"
+
+          # Verify full schema migration rollback & clean object removal on disposable DB
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE digitwin_mig_test;"
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d digitwin_mig_test -f /docker-entrypoint-initdb.d/001_postgis_schema.sql
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d digitwin_mig_test -f /app/migrations/002_rollback.sql
+          REM_TBL=$(docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d digitwin_mig_test -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('assets','dependency_edges','scenarios','simulation_logs','users','audit_logs','gis_datasets','imported_features','revoked_tokens','schema_migrations');")
+          REM_FN=$(docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d digitwin_mig_test -c "SELECT COUNT(*) FROM pg_proc WHERE proname='prevent_audit_mutation';")
+          [ "$REM_TBL" = "0" ] && [ "$REM_FN" = "0" ]
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d digitwin_mig_test -f /docker-entrypoint-initdb.d/001_postgis_schema.sql
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE digitwin_mig_test;"
+
           # Real pg_dump backup and fresh database pg_restore parity check
           docker compose exec -T postgis pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > ci-artifacts/digitwin_ci.dump
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE digitwin_restore_check;"
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE digitwin_restore_check;"
           docker compose exec -T postgis pg_restore -U "$POSTGRES_USER" -d digitwin_restore_check --no-owner < ci-artifacts/digitwin_ci.dump
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d digitwin_restore_check -c \
-            "SELECT (SELECT COUNT(*) FROM assets) AS assets, (SELECT COUNT(*) FROM imported_features) AS imported, (SELECT COUNT(*) FROM revoked_tokens) AS revoked, (SELECT COUNT(*) FROM audit_logs) AS audits;" | tee ci-artifacts/pg_restore_parity.txt
-          docker compose exec -T postgis psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE digitwin_restore_check;"
+          SRC_COUNTS=$(docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT (SELECT COUNT(*) FROM assets)||','||(SELECT COUNT(*) FROM imported_features)||','||(SELECT COUNT(*) FROM revoked_tokens)||','||(SELECT COUNT(*) FROM audit_logs)||','||(SELECT version FROM schema_migrations LIMIT 1);")
+          DST_COUNTS=$(docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d digitwin_restore_check -c "SELECT (SELECT COUNT(*) FROM assets)||','||(SELECT COUNT(*) FROM imported_features)||','||(SELECT COUNT(*) FROM revoked_tokens)||','||(SELECT COUNT(*) FROM audit_logs)||','||(SELECT version FROM schema_migrations LIMIT 1);")
+          echo "Source=$SRC_COUNTS Restored=$DST_COUNTS" | tee ci-artifacts/pg_restore_parity.txt
+          [ "$SRC_COUNTS" = "$DST_COUNTS" ]
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE digitwin_restore_check;"
 
-      - name: Verify Redis interruption fail-closed (503) & clean recovery + restart resilience
+      - name: Verify exact Redis test-key cleanup, isolated strict startup failure, live 503 outage & restartless recovery
         run: |
           set -euo pipefail
           set -a; source ci-secrets.env; set +a
+          export CI_ADMIN_PASS
           docker compose exec -T redis redis-server --version | tee ci-artifacts/redis_version.txt
+
+          # Remove ONLY exact dedicated rate-limit test key and lockout keys before recovery testing (avoiding broad FLUSHDB)
+          docker compose exec -T redis redis-cli DEL "digitwin:rl:198.51.100.77"
+          RL_EXISTS=$(docker compose exec -T redis redis-cli EXISTS "digitwin:rl:198.51.100.77" | tr -d '\r')
+          [ "$RL_EXISTS" = "0" ]
+
+          # Isolated test instance verifying strict-mode refuses boot when Redis is unreachable
+          if docker compose run --rm -T --no-deps \
+              -e REDIS_URL=redis://127.0.0.1:6399/0 \
+              -e DIGITWIN_AUTH_MODE=strict \
+              -e DIGITWIN_REQUIRE_REDIS=true \
+              --entrypoint python3 digitwin -c "import asyncio, main; asyncio.run(main.lifespan(main.app).__aenter__())" 2>ci-artifacts/isolated_redis_boot_fail.txt; then
+            echo "ERROR: Strict-mode startup succeeded despite unreachable Redis" && exit 1
+          fi
+          grep -qiE "redis|refused|unavailable|error" ci-artifacts/isolated_redis_boot_fail.txt
+
+          # Stop Redis -> prove HTTP 503 fail-closed -> start Redis -> prove in-process recovery WITHOUT restarting digitwin
           docker compose stop redis
           python3 scripts/verify_live_stack.py --phase redis-down | tee ci-artifacts/redis_outage.txt
           docker compose start redis
@@ -172,27 +234,23 @@ jobs:
             docker compose exec -T redis redis-cli ping && break
             sleep 1
           done
-          docker compose restart digitwin
-          for i in $(seq 1 20); do
-            curl -kfsS https://127.0.0.1/api/health >/dev/null && break
-            sleep 2
-          done
-          python3 scripts/verify_live_stack.py --phase redis-recovered \
-            --admin-pass "$CI_ADMIN_PASS" | tee ci-artifacts/redis_recovered.txt
+          python3 scripts/verify_live_stack.py --phase redis-recovered | tee ci-artifacts/redis_recovered.txt
 
       - name: Run container unit pytest suite & host JS/engine regression
         run: |
           set -euo pipefail
-          docker compose exec -T -e DATABASE_URL=sqlite:////tmp/ci_pytest.db -e SQLITE_DB_PATH=/tmp/ci_pytest.db -e DIGITWIN_AUTH_MODE=demo -e REDIS_URL= \
+          docker compose exec -T -e DATABASE_URL=sqlite:////tmp/ci_pytest.db -e SQLITE_DB_PATH=/tmp/ci_pytest.db -e DIGITWIN_AUTH_MODE=demo -e REDIS_URL= -e DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=false \
             digitwin pytest tests/test_digitwin.py -v | tee ci-artifacts/pytest_in_container.txt
           node --check js/app.js
           node --check static/js/app.js
 
-      - name: Collect sanitized container logs
+      - name: Collect sanitized logs & scrub sensitive temporary artifacts
         if: always()
         run: |
           docker compose logs --no-color --tail=200 proxy digitwin postgis redis > ci-artifacts/compose_logs.txt || true
-          rm -f .env ci-secrets.env deploy/certs/* ci-artifacts/digitwin_ci.dump
+          rm -f .env ci-secrets.env ci-artifacts/digitwin_ci.dump
+          rm -rf deploy/certs/* deploy/certbot/.well-known/acme-challenge/*
+          ! find ci-artifacts/ -type f \( -name "*.env" -o -name "*.pem" -o -name "*.key" -o -name "*.dump" \) | grep -q .
 
       - name: Upload Phase 1B Linux integration logs
         if: always()

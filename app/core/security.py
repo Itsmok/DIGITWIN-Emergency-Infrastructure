@@ -423,6 +423,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-XSS-Protection"] = "0"
         if request.url.path.startswith("/api/v1/auth") or request.url.path.startswith("/api/v1/audit"):
             response.headers["Cache-Control"] = "no-store"
+        if settings.EXPOSE_WORKER_PID_FOR_TEST:
+            response.headers["X-Worker-PID"] = str(os.getpid())
         return response
 
 

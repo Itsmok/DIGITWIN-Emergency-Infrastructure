@@ -36,6 +36,7 @@ class Settings:
     BOOTSTRAP_USERS_JSON: str = os.getenv("DIGITWIN_BOOTSTRAP_USERS_JSON", "").strip()
     REDIS_URL: str = os.getenv("REDIS_URL", "").strip()
     REQUIRE_REDIS_IN_STRICT: bool = os.getenv("DIGITWIN_REQUIRE_REDIS", "false").strip().lower() in ("1", "true", "yes")
+    EXPOSE_WORKER_PID_FOR_TEST: bool = os.getenv("DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST", "false").strip().lower() in ("1", "true", "yes")
     WORKERS: int = max(1, int(os.getenv("UVICORN_WORKERS", os.getenv("WEB_CONCURRENCY", "1"))))
 
     # CORS Origins (Explicit allowlist avoids wildcard + credentials anti-pattern)

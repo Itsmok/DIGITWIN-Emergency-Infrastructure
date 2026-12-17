@@ -1105,4 +1105,50 @@ def test_compose_network_isolation_and_tls_manifest_hardening():
     assert "proxy_pass http://digitwin_api;" in nginx_tls
 
 
+def test_worker_pid_header_hidden_by_default_and_gated(monkeypatch):
+    """Verifies X-Worker-PID header is omitted in default mode and emitted only when test-only flag is enabled."""
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from main import app
+
+    client = TestClient(app)
+    old_val = settings.EXPOSE_WORKER_PID_FOR_TEST
+    try:
+        settings.EXPOSE_WORKER_PID_FOR_TEST = False
+        r_off = client.get("/api/health")
+        assert r_off.status_code == 200
+        assert "x-worker-pid" not in {k.lower() for k in r_off.headers.keys()}
+
+        settings.EXPOSE_WORKER_PID_FOR_TEST = True
+        r_on = client.get("/api/health")
+        assert r_on.status_code == 200
+        assert r_on.headers.get("X-Worker-PID", "").isdigit()
+    finally:
+        settings.EXPOSE_WORKER_PID_FOR_TEST = old_val
+
+
+def test_phase1b_workflow_and_live_verifier_contracts():
+    """Verifies Phase 1B workflow & verifier avoid identified CI audit defects."""
+    import os
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, ".github", "workflows", "phase1b-linux-integration.yml"), "r", encoding="utf-8") as fh:
+        wf = fh.read()
+    with open(os.path.join(root, "scripts", "verify_live_stack.py"), "r", encoding="utf-8") as fh:
+        vs = fh.read()
+
+    assert 'if [ "$READY" != "True" ]; then' in wf
+    assert "psql -v ON_ERROR_STOP=1" in wf
+    assert "UPDATE audit_logs" in wf and "DELETE FROM audit_logs" in wf
+    assert "ROLLBACK;" in wf
+    assert 'Pywraplp' in wf or 'Solver.CreateSolver("CBC")' in wf
+    wf_exec = "\n".join(line for line in wf.splitlines() if not line.lstrip().startswith("#"))
+    assert "FLUSHDB" not in wf_exec and 'DEL "digitwin:rl:198.51.100.77"' in wf_exec
+    assert "docker compose restart digitwin" not in wf_exec
+    assert "--admin-pass" not in wf and "CI_ADMIN_PASS" in vs
+    assert "x-worker-pid" in vs.lower() and "len(pids) >= 2" in vs
+    assert "/api/v1/export/report/html" in vs
+    assert '"Polygon"' in vs and "198.51.100.77" in vs
+
+
 
