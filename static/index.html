@@ -823,7 +823,7 @@
           <div class="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2">
             <div class="flex items-center justify-between">
               <h3 class="text-xs font-bold text-white uppercase font-mono">Sector Availability Breakdown (%)</h3>
-              <span class="text-[10px] font-mono text-amber-400">Real-Time State</span>
+              <span class="text-[10px] font-mono text-amber-400">Simulated State</span>
             </div>
             <div class="h-64 relative">
               <canvas id="chartSectorHealth"></canvas>
@@ -868,7 +868,7 @@
 
         <div class="flex items-center justify-between text-xs font-mono text-slate-400">
           <span id="assetCountDisplay">Showing 22 of 22 assets</span>
-          <span class="text-[11px] text-slate-500">Click any row to inspect in Live Telemetry</span>
+          <span class="text-[11px] text-slate-500">Click any row to inspect in Simulated Telemetry</span>
         </div>
 
         <div class="bg-slate-950 rounded-xl border border-slate-800 overflow-hidden shadow-xl">
@@ -903,7 +903,7 @@
                 <i data-lucide="clipboard-list" class="w-5 h-5 text-cyan-400"></i>
                 Resource-Aware Response Planner
               </h2>
-              <p class="text-xs text-slate-400 mt-1">Dynamically optimize incident response based on real-time resource constraints.</p>
+              <p class="text-xs text-slate-400 mt-1">Evaluate simulated incident response under configured resource constraints.</p>
             </div>
             <div class="flex gap-2">
               <button id="btnSimulateScenario" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition border border-slate-700" onclick="simulateScenario()">Simulate Scenario</button>
@@ -1001,7 +1001,7 @@
     <aside id="telemetryDrawer" class="fixed right-0 top-16 bottom-0 z-[800] md:static w-80 max-w-[90vw] bg-[#070b14] border-l border-white/10 hidden md:flex flex-col shrink-0 overflow-y-auto shadow-2xl md:shadow-none">
       <div class="p-3 border-b border-white/5 flex items-center justify-between text-xs">
         <span class="font-mono uppercase tracking-wider text-cyan-400 font-bold flex items-center gap-1.5">
-          <i data-lucide="sliders" class="w-3.5 h-3.5"></i> Live Telemetry
+          <i data-lucide="sliders" class="w-3.5 h-3.5"></i> Simulated Telemetry
         </span>
         <div class="flex items-center gap-1.5">
           <span class="text-[10px] text-slate-500 font-mono">Node Inspector</span>
@@ -1013,7 +1013,7 @@
 
       <div id="inspectorContent" class="p-4">
         <div id="assetInspector" class="text-xs text-slate-400">
-          Select an asset from the map, graph, or list to inspect real-time telemetry.
+          Select an asset from the map, graph, or list to inspect simulated telemetry.
         </div>
       </div>
     </aside>
@@ -1180,13 +1180,13 @@
             <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
               <strong class="text-white block font-semibold">Topological Cascading Failure Engine:</strong>
               <p class="text-slate-400 text-[11px]">
-                Built on directed acyclic graph (DAG) models using <strong>NetworkX</strong>. Supports multi-source feeder redundancy (e.g. Substation Alpha + Substation Beta), partial operational degradation (100% &rarr; 65% &rarr; 50% &rarr; 0%), and hour-by-hour emergency battery / generator fuel depletion curves.
+                Built on directed dependency graph models using <strong>NetworkX</strong> (supporting both DAGs and bounded feedback cycles). Models multi-source feeder redundancy, partial operational degradation (100% &rarr; 85% &rarr; 80% &rarr; 75% &rarr; 65% &rarr; 50% &rarr; 0%), and hourly emergency battery / generator reserve depletion.
               </p>
             </div>
             <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
               <strong class="text-white block font-semibold">Combinatorial Recovery Optimizer:</strong>
               <p class="text-slate-400 text-[11px]">
-                Solves a Mixed-Integer Linear Programming (MIP) problem via <strong>Google OR-Tools</strong>. Allocates 6 discrete resource vectors (Teams, Technicians, Vehicles, Heavy Equipment, Dewatering Pumps, Emergency Generators) to maximize critical service restoration while respecting road transit blockages.
+                Formulates dispatch via <strong>Google OR-Tools MIP</strong> (with a transparent heuristic fallback when native MIP libraries are unavailable). Allocates 6 discrete resource vectors (Teams, Technicians, Vehicles, Heavy Equipment, Dewatering Pumps, Mobile Generators) while respecting road transit blockages.
               </p>
             </div>
           </div>
@@ -1221,7 +1221,7 @@
         <div class="space-y-1.5">
           <h4 class="font-bold text-white uppercase tracking-wider font-mono text-[11px] text-cyan-400">4. Known Limitations & Scalability Path</h4>
           <p class="text-slate-400 text-[11px]">
-            Current demonstration is calibrated for municipal demonstration datasets (22 Bhimavaram and 10 Palakollu assets). For state-wide APSDMA rollout across 26 districts of Andhra Pradesh, DIGITWIN is designed to ingest real-time SCADA telemetry, AP-GIS spatial vector shapefiles, and IMD Doppler radar rainfall grids via standard REST API endpoints.
+            Current demonstration uses synthetic datasets (22 Bhimavaram and 10 Palakollu <code class="text-cyan-300 font-mono">[DEMO]</code> assets) and is <strong>not</strong> connected to live government infrastructure, SCADA, or IMD feeds. Future controlled pilot phases would build on its GeoJSON/CSV REST ingestion endpoints (<code class="text-cyan-300 font-mono">/api/v1/gis/*</code>) only after receiving authorized departmental datasets and calibration validation.
           </p>
         </div>
 

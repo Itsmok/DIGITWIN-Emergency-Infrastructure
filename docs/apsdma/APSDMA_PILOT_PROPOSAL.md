@@ -45,14 +45,14 @@
 
 ---
 
-## 3. Pilot Risks & Mitigations
+## 5. Pilot Risks & Mitigations
 - **Stale/Incomplete Utility Topology:** Mitigated by mandatory Phase 2 GIS validation gates (`gis_ingestion.py`) rejecting missing/duplicate attributes and logging provenance.
 - **Misinterpretation of Simulated Data:** Mitigated by persistent UI/report prototype disclaimers separating synthetic/model outputs from live alerts.
 - **Cybersecurity Exposure:** Mitigated by running `DIGITWIN_AUTH_MODE=strict`, encrypted TLS proxy, role-scoped operations, and independent VAPT before onboarding sensitive official assets.
 
 ---
 
-## 4. Training, Handover & Maintenance Plan
+## 6. Training, Handover & Maintenance Plan
 - **Operator Training:** 2-day hands-on DEOC/SEOC workshop covering scenario selection, map incident picking, recovery strategy trade-offs, and CSV/PDF reporting.
 - **Handover Artifacts:** Complete OpenAPI docs (`/docs`), runbooks (`DEPLOYMENT_GUIDE.md`), PostgreSQL/PostGIS schemas (`app/migrations/`), automated `pytest` verification suite, and `backup_db.py`.
 - **Ongoing Maintenance:** Monthly dependency/CVE updates (`pip-audit`), quarterly dataset synchronization per department provenance version, and weekly backup verification tests.

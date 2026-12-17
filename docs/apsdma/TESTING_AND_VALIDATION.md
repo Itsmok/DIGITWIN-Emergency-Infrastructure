@@ -6,14 +6,15 @@ All checks listed below were executed cleanly on branch `apsdma-readiness` with 
 
 ## 1. Automated Backend, Security, GIS & Math Test Suite (`pytest`)
 - **Command:** `pytest tests/test_digitwin.py -v`
-- **Result:** **23 Passed, 0 Failed, 0 Skipped** (`3.10s` post-adversarial hardening)
+- **Result:** **26 Passed, 0 Failed, 0 Skipped** (`3.37s` on release candidate `df41ce9`)
 - **Verified Coverage:**
   1–18: Core GIS counts & coordinates, region isolation, Flood/Cyclone/Grid-Trip cascades, reset, optimizer bounds, bridge precedence, CSV/HTML exports, DAG integrity, independent resilience math checks, invalid `422` inputs, multi-session isolation, PBKDF2/token/RBAC/audit logs, GIS CRS/duplicate validation, formula neutralization.
   19. Login brute-force throttling (`429 Retry-After` after 5 failures) & `/auth/logout` `jti` token revocation (`401`).
   20. Full 5-role sensitivity matrix & `RBAC_DENIED` audit log persistence.
   21. Spatial validation O($N$) latency on `2,500` collocated points (`24.0 ms`) & rejection of `> 5,000` feature uploads (`422`).
-  22. Distinction between feedback cycles, self-loops, and dangling edge references (`validate_graph_integrity()`).
+  22. Distinction between feedback cycles, self-loops, and dangling edge references (`validate_graph_integrity()`) + bidirectional `P1 <-> W1` cascade convergence.
   23. Transactional SQLite rollback verification on mid-import GIS persistence failure (`test_gis_import_failure_transaction_rollback`).
+  24–26. `DIGITWIN_AUTH_MODE=strict` OpenAPI full-route sweep (`401` across all non-exempt `/api/v1/*` routes), trigger-enforced append-only `audit_logs` checks, and `POST /api/v1/gis/import/*` edge bounds.
 
 ---
 

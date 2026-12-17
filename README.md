@@ -35,7 +35,7 @@ During severe natural hazards—such as Bay of Bengal coastal cyclones or Godava
 - Regional referral hospitals experience power degradation and shift to finite diesel generator reserves.
 - Damaged bridges or flooded arterial corridors prevent emergency repair crews and heavy equipment from reaching disrupted assets.
 
-**DIGITWIN** provides emergency commanders with a real-time digital twin that bridges this gap:
+**DIGITWIN** provides emergency commanders with a deterministic simulation digital twin that bridges this gap:
 1. **Multi-Sector Topology:** Models 5 interconnected lifelines: **Power (PWR)**, **Water (WTR)**, **Healthcare (MED)**, **Telecommunications (TEL)**, and **Transportation (TRN)**.
 2. **Directed Cascading Failure Engine:** Computes upstream dependency losses, multi-feed redundancy, partial operational degradation, and time-dependent battery/generator fuel depletion.
 3. **Google OR-Tools MIP Optimization:** Solves a multi-resource combinatorial optimization problem to schedule repair crew dispatch under physical personnel, vehicle, pump, generator, and road transit constraints.
@@ -63,6 +63,8 @@ DIGITWIN is designed for instant 1-click startup with zero complex configuration
 3. Launch the platform:
    ```bash
    python main.py
+   # Or single-process (recommended in restricted Windows sandboxes / containers):
+   python -m uvicorn main:app --host 127.0.0.1 --port 8000
    ```
    *(On Windows, you can simply double-click `run.bat`; on Linux/macOS, run `./run.sh`)*
 
@@ -259,7 +261,7 @@ Configured specifically for Andhra Pradesh coastal hazard assessments:
 
 ## 7. Automated Testing Suite
 
-The codebase includes 11 automated tests validating GIS mapping, regional filtering, cascade propagation, OR-Tools/heuristic optimization, export sanitization, and REST API health.
+The codebase includes 26 automated tests validating GIS mapping, regional filtering, cascade propagation, bidirectional feedback convergence, OR-Tools/heuristic optimization, PBKDF2/HMAC RBAC enforcement, brute-force lockouts, token revocation, trigger-enforced SQLite append-only audit logs, export sanitization, and REST API health.
 
 Run the test suite:
 ```bash
@@ -308,7 +310,7 @@ Follow these steps for a complete technical demonstration:
 5. **Run Recovery Optimizer:**
    - Navigate to the **Recovery Optimizer** tab.
    - Adjust available repair resources (Teams, Technicians, Heavy Equipment, Pumps, Generators).
-   - Click **Run Google OR-Tools MIP Solver**.
+   - Click **Recompute Ranking** (in **Recovery Optimizer**) or **Rerun Optimizer** (in **Resource-Aware Planner**).
    - View the prioritized restoration dispatch queue with feasibility indicators.
    - Click **Compare 4 Strategies** to view the trade-off matrix.
 

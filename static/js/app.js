@@ -610,7 +610,7 @@ function renderMapMarkers() {
         ${asset.failure_reason ? `<div class="p-1.5 rounded bg-rose-950/60 border border-rose-800/60 text-rose-300 text-[11px]"><strong>Cause:</strong> ${escapeHtml(asset.failure_reason)}</div>` : ''}
         <div class="pt-1.5">
           <button onclick="selectAndInspectAsset('${asset.id}')" class="w-full py-1.5 px-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition shadow">
-            Inspect in Live Telemetry &rarr;
+            Inspect in Simulated Telemetry &rarr;
           </button>
         </div>
       </div>

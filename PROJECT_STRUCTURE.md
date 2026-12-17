@@ -8,37 +8,49 @@ This document outlines the architectural organization, module responsibilities, 
 
 ```text
 DIGITWIN-Emergency-Infrastructure/
-├── main.py                     # Root FastAPI application entrypoint (API + static server)
-├── requirements.txt            # Python dependencies (FastAPI, OR-Tools, NetworkX, SQLAlchemy, etc.)
-├── Dockerfile                  # Container build specification with Python 3.11
-├── docker-compose.yml          # Multi-container orchestration (FastAPI app + PostGIS database)
+├── main.py                     # Root FastAPI application entrypoint (API, middlewares, static server)
+├── requirements.txt            # Python dependencies (FastAPI, OR-Tools, NetworkX, etc.)
+├── Dockerfile                  # Container build specification with Python 3.11-slim (OR-Tools Linux)
+├── docker-compose.yml          # Multi-container orchestration (FastAPI + PostGIS + Nginx pilot profiles)
+├── .env.example                # Environment variable template (secrets excluded from Git)
+├── deploy/                     # Reverse proxy / TLS staging configuration (nginx.conf)
 ├── run.bat                     # Windows 1-click launcher script
 ├── run.sh                      # Unix/Linux/macOS 1-click launcher script
 ├── README.md                   # Comprehensive technical documentation & APSDMA evaluation guide
 ├── PROJECT_STRUCTURE.md        # Architectural specification & component mapping (this document)
-├── digitwin.db                 # SQLite database initialized with regional demonstration assets
 │
 ├── app/                        # Python Backend Application Package
 │   ├── __init__.py
-│   ├── config.py               # Application settings, database URL, CORS configurations
-│   ├── database.py             # SQLAlchemy engine, session management, declarative Base
-│   ├── models.py               # ORM data models (Asset, DependencyEdge, Scenario)
+│   ├── config.py               # Application settings, env secrets, AUTH_MODE, CORS allowlist
+│   ├── database.py             # sqlite3 WAL connection manager, trigger-enforced audit_logs, GIS/token tables
+│   ├── models.py               # Reference schema documentation (ORM reference; runtime uses sqlite3)
 │   ├── schemas.py              # Pydantic v2 validation models & REST API schemas
-│   ├── seed_data.py            # Geographical asset data (22 Bhimavaram + 10 Palakollu assets & edges)
-│   ├── core/                   # Algorithmic & Simulation Engines
+│   ├── seed_data.py            # Synthetic `[DEMO]` assets (22 Bhimavaram + 10 Palakollu) & 42 edges
+│   ├── core/                   # Algorithmic, Security & GIS Validation Engines
 │   │   ├── __init__.py
-│   │   ├── graph_engine.py     # NetworkX directed graph cascading failure & battery engine
-│   │   └── optimizer.py        # Google OR-Tools MIP solver & heuristic recovery optimizer
+│   │   ├── graph_engine.py     # NetworkX directed dependency cascade & battery engine
+│   │   ├── optimizer.py        # Google OR-Tools MIP solver & transparent heuristic fallback
+│   │   ├── security.py         # PBKDF2-HMAC-SHA256, HMAC Bearer tokens, 5-role RBAC, lockout, rate limits
+│   │   └── gis_ingestion.py    # EPSG:4326 GeoJSON/CSV parser, bounds & duplicate validator
+│   ├── migrations/             # Reversible PostgreSQL/PostGIS staging DDL (001_postgis_schema.sql, 002_rollback.sql)
 │   └── routers/                # REST API Routing Handlers
 │       ├── __init__.py
-│       ├── assets.py           # Asset querying, regional filtering, manual fault injection
-│       ├── simulation.py       # Hazard scenario execution, cascade propagation, time-stepping
+│       ├── auth.py             # RBAC login, logout (jti revocation), demo-token (demo mode only), audit logs
+│       ├── assets.py           # Asset querying, regional filtering, manual fault injection & repair
+│       ├── simulation.py       # Hazard scenario execution, cascade propagation, time-stepping, topology check
 │       ├── optimizer.py        # Multi-resource recovery optimization & strategy comparisons
-│       └── export.py           # Incident assessment export (CSV download & printable HTML report)
+│       ├── gis.py              # EPSG:4326 GeoJSON/CSV validation, dataset import & AP templates
+│       └── export.py           # Incident assessment export (CSV formula-safe & HTML report)
+│
+├── scripts/                    # Operational Maintenance & Benchmarking Utilities
+│   ├── backup_db.py            # Zero-downtime online SQLite WAL backup and restore CLI
+│   └── benchmark_load.py       # Reproducible multi-size simulation & concurrency benchmark harness
+│
+├── docs/apsdma/                # Formal APSDMA Technical Evaluation & Pilot Documentation Suite
 │
 ├── tests/                      # Automated Verification & Test Suite
 │   ├── __init__.py
-│   └── test_digitwin.py        # Pytest test suite covering GIS, cascades, optimizer, REST APIs
+│   └── test_digitwin.py        # 26-test pytest suite (GIS, cascades, feedback cycles, optimizer, RBAC, REST APIs)
 │
 ├── css/                        # Custom Stylesheets
 │   └── styles.css              # Cyber-tactical command center CSS & animations
@@ -69,10 +81,10 @@ DIGITWIN-Emergency-Infrastructure/
 | Module | Primary Responsibility | Key Functions / Classes |
 | :--- | :--- | :--- |
 | `main.py` | FastAPI application initialization, CORS middleware, API route mounting, static file serving, and automated database startup seeding. | `app`, `lifespan()`, `health_check()` |
-| `app/database.py` | SQLite connection management, schema initialization/upgrades, and asset/edge/scenario seed persistence. | `init_db()`, `db_get_all_assets()`, `db_seed_if_empty()` |
-| `app/models.py` | SQLAlchemy reference ORM table schemas for infrastructure nodes, inter-sector links, and disaster logs. | `Asset`, `DependencyEdge`, `Scenario`, `SimulationLog` |
+| `app/database.py` | Runtime `sqlite3` WAL connection management, schema initialization, trigger-enforced append-only `audit_logs`, `revoked_tokens`, `users`, `gis_datasets`, and transactional GIS persistence. | `init_db()`, `db_get_all_assets()`, `db_seed_if_empty()`, `db_record_audit()` |
+| `app/models.py` | Reference ORM data model definitions (PostGIS SQL DDL lives in `app/migrations/`). | `Asset`, `DependencyEdge`, `Scenario`, `SimulationLog` |
 | `app/schemas.py` | Pydantic v2 validation schemas defining incoming request contracts and outgoing serialization formats. | `AssetOut`, `EdgeOut`, `SimulationRequest`, `StepRequest`, `SimulationResponse`, `ResourceConfig`, `OptimizationResponse` |
-| `app/seed_data.py` | Definitive geospatial coordinate registry for 22 Bhimavaram assets and 10 Palakollu assets, 37 edges, and initial scenarios. | `SEED_ASSETS`, `SEED_EDGES`, `SEED_SCENARIOS` |
+| `app/seed_data.py` | Synthetic `[DEMO]` coordinate registry for 22 Bhimavaram assets and 10 Palakollu assets, 42 edges, and initial scenarios. | `SEED_ASSETS`, `SEED_EDGES`, `SEED_SCENARIOS` |
 | `app/core/graph_engine.py` | Computational graph simulation using NetworkX. Handles directed topological propagation, dual-feed redundancy, access vs utility edge separation, battery countdowns, and resilience scoring. | `CascadeSimulationEngine`, `resolve_scenario_disruptions()`, `is_access_edge()` |
 | `app/core/optimizer.py` | Resource-constrained recovery scheduler using Google OR-Tools MIP (`pywraplp.Solver.CreateSolver('CBC')`) with transparent weighted greedy heuristic fallback. Solves 6 resource dimensions across 4 recovery strategies. | `RecoveryOptimizer` |
 | `app/routers/assets.py` | REST endpoints for spatial asset retrieval, regional filtering, manual fault injection, and repair restoration. | `/api/v1/assets`, `/api/v1/assets/{id}`, `/api/v1/assets/{id}/fault`, `/api/v1/assets/{id}/repair` |
