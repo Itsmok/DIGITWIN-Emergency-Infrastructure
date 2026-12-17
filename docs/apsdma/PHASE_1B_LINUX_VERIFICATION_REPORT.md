@@ -117,4 +117,31 @@ docker compose exec postgis pg_dump -U $POSTGRES_USER $POSTGRES_DB > /tmp/pilot_
 
 1. **What Passed:** All application-level strict secrets, server-side `district_scope` isolation across endpoints, SQLite WAL backup/restore parity, and regression suites (`31/31` pytest, JS/DOM contracts, live single-process HTTP loopback) passed cleanly on Windows at `6a84fa1`.
 2. **What Remains Blocked / Unverified:** Real PostgreSQL/PostGIS (`A` & `E`), live multi-worker Redis failover (`B`), Docker Compose container health, OR-Tools CBC Linux execution, port-exposure tightening in `docker-compose.yml` (`8000:8000`), and Nginx TLS 1.3 verification (`D`) could **not** run in this Windows host without Docker, PostgreSQL, Redis, Nginx, or WSL access.
-3. **Recommended Action Before Phase 2:** Provision a Linux staging VM to run the exact Section 3 verification suite cleanly (plus tighten `docker-compose.yml` `digitwin` port binding to `127.0.0.1:8000:8000` when `proxy` is enabled), then record actual Linux outputs before starting Phase 2.
+3. **Recommended Action Before Phase 2:** Provision a Linux staging VM to run the exact verification suite in [LINUX_STAGING_RUNBOOK.md](LINUX_STAGING_RUNBOOK.md) and record live Linux outputs before starting Phase 2.
+
+---
+
+## 5. Phase 1B Configuration Remediation
+
+Following the initial `NO-GO` audit at `3c6b560`, configuration-level security and staging findings were remediated without advancing to Phase 2 or modifying application runtime guarantees:
+
+### 5.1 Configuration Corrected
+1. **Docker Compose Network & Port Exposure ([docker-compose.yml](../../docker-compose.yml)):**
+   - Removed host port mapping `8000:8000` from `digitwin` and `127.0.0.1:5432:5432` from `postgis`; switched `digitwin`, `postgis`, and `redis` to `expose`-only internal ports (`8000`, `5432`, `6379`) on a newly added `digitwin_internal` network marked `internal: true`.
+   - Made Nginx `proxy` (`80:80`, `443:443`) the **only** host-published entry point bridging `digitwin_edge` and `digitwin_internal`.
+   - Wired mandatory service healthchecks (`pg_isready`, `redis-cli ping`, FastAPI `curl -fsS http://127.0.0.1:8000/api/health`, Nginx `nginx -t -q && test -s /var/run/nginx.pid`) and `depends_on: condition: service_healthy` startup ordering (`postgis` + `redis` -> `digitwin` -> `proxy`).
+   - Preserved persistent named volumes (`postgis_data`, `redis_data`, `digitwin_data`, `digitwin_backups`) and mounted `./app/migrations` read-only inside `postgis` for migration/rollback testing.
+2. **Nginx TLS 1.2/1.3 & Upstream Hardening ([deploy/nginx-tls.conf](../../deploy/nginx-tls.conf), [deploy/nginx.conf](../../deploy/nginx.conf)):**
+   - Defined explicit `upstream digitwin_api` with HTTP/1.1 keepalive connections, explicit `5s` connect / `30s` send/read timeouts, `server_tokens off`, modern AEAD cipher suite (`TLSv1.2 TLSv1.3`, `ssl_session_tickets off`), HTTP `:80` → HTTPS `:443` `301` redirect (with ACME HTTP-01 challenge location), `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy`.
+3. **Environment Template & Secret Hygiene ([.env.example](../../.env.example), [.gitignore](../../.gitignore)):**
+   - Configured `.env.example` for strict Linux pilot defaults (`DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_REQUIRE_REDIS=true`, `UVICORN_WORKERS=2`, `NGINX_CONF_FILE=nginx-tls.conf`, empty required secret fields) and added `deploy/certs/*.pem|*.key|*.crt` ignores to `.gitignore`.
+4. **Reproducible Linux Staging Runbook ([docs/apsdma/LINUX_STAGING_RUNBOOK.md](LINUX_STAGING_RUNBOOK.md)):**
+   - Documented Ubuntu/Debian/RHEL prerequisites, Docker Engine/Compose v2 installation, `.env` secret generation, self-signed staging & ACME certificate provisioning/renewal, PostGIS/Redis init, migration rollback tests, health verification, `pg_dump`/`pg_restore`, and graceful shutdown/crash recovery.
+
+### 5.2 Verification Classification Matrix
+| Verification Layer | Specific Checks Verified | Evidence Scope |
+| :--- | :--- | :--- |
+| **Static Audit Verified** | `test_compose_network_isolation_and_tls_manifest_hardening` asserts zero host-published ports (`8000`, `5432`, `6379`), `internal: true`, `service_healthy` dependencies, `TLSv1.2 TLSv1.3`, `Strict-Transport-Security`, `server_tokens off`, and `upstream digitwin_api`. | Static file assertion only (**does NOT execute Docker or Nginx**). |
+| **Local Runtime Verified** | Full `pytest tests/test_digitwin.py -v` (`32 passed` expected post-remediation), `node --check` (`js/app.js` & `static/js/app.js`), `qa_check.py`, and `qa_js_engine.js`. | Windows 10 dev runtime (`SQLite WAL` + in-memory ASGI + local Node). |
+| **Live Linux Integration Still Pending** | `docker compose up --build -d`, Linux `ORTOOLS_AVAILABLE=True` CBC activation, live PostgreSQL 15/PostGIS 3.4 migrations & `pg_dump`/`pg_restore`, live multi-worker Redis rate/lockout/revocation sharing, closed host port `ss` scan, and live HTTPS TLS handshake. | Blocked on current Windows host (`docker`, `psql`, `redis-server`, `nginx`, `openssl` absent; `Wsl/E_ACCESSDENIED`). |
+

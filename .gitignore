@@ -10,6 +10,9 @@ __pycache__/
 *.db-shm
 *.sqlite3
 backups/
+deploy/certs/*.pem
+deploy/certs/*.key
+deploy/certs/*.crt
 
 # Environment
 .env

@@ -1073,4 +1073,32 @@ def test_sqlite_backup_and_restore_integrity(tmp_path, monkeypatch):
     assert any(a["action"] == "BACKUP_DRILL" for a in db_get_audit_logs(limit=20, action="BACKUP_DRILL"))
 
 
+def test_compose_network_isolation_and_tls_manifest_hardening():
+    """Static configuration audit verifying Compose port isolation, health dependencies, and Nginx TLS hardening."""
+    import os
+    import re
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "docker-compose.yml"), "r", encoding="utf-8") as fh:
+        compose_txt = fh.read()
+    with open(os.path.join(root, "deploy", "nginx-tls.conf"), "r", encoding="utf-8") as fh:
+        nginx_tls = fh.read()
+
+    # Only reverse-proxy ports 80/443 may be host-published; internal DB/Redis/FastAPI ports must not be exposed
+    assert re.search(r'"8000:8000"', compose_txt) is None
+    assert re.search(r'5432:5432', compose_txt) is None
+    assert re.search(r'6379:6379', compose_txt) is None
+    assert '"80:80"' in compose_txt and '"443:443"' in compose_txt
+    assert "internal: true" in compose_txt
+    assert "condition: service_healthy" in compose_txt
+    assert "pg_isready" in compose_txt and "redis-cli" in compose_txt
+
+    # Nginx TLS 1.2/1.3, HSTS, hidden version, and upstream verification
+    assert "server_tokens off;" in nginx_tls
+    assert "TLSv1.2 TLSv1.3" in nginx_tls
+    assert "Strict-Transport-Security" in nginx_tls
+    assert "upstream digitwin_api" in nginx_tls
+    assert "proxy_pass http://digitwin_api;" in nginx_tls
+
+
 
