@@ -1093,7 +1093,11 @@ def test_compose_network_isolation_and_tls_manifest_hardening():
     assert "condition: service_healthy" in compose_txt
     assert "pg_isready" in compose_txt and "redis-cli" in compose_txt
 
-    # Nginx TLS 1.2/1.3, HSTS, hidden version, and upstream verification
+    # Nginx TLS 1.2/1.3, HSTS, hidden version, ACME mount, and non-root container check
+    with open(os.path.join(root, "Dockerfile"), "r", encoding="utf-8") as fh:
+        dockerfile_txt = fh.read()
+    assert "USER digitwin" in dockerfile_txt
+    assert "/var/www/certbot:ro" in compose_txt
     assert "server_tokens off;" in nginx_tls
     assert "TLSv1.2 TLSv1.3" in nginx_tls
     assert "Strict-Transport-Security" in nginx_tls

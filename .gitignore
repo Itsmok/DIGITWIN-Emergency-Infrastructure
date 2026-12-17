@@ -13,6 +13,7 @@ backups/
 deploy/certs/*.pem
 deploy/certs/*.key
 deploy/certs/*.crt
+deploy/certbot/
 
 # Environment
 .env

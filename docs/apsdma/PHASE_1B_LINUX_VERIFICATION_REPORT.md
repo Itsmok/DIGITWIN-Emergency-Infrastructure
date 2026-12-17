@@ -141,7 +141,29 @@ Following the initial `NO-GO` audit at `3c6b560`, configuration-level security a
 ### 5.2 Verification Classification Matrix
 | Verification Layer | Specific Checks Verified | Evidence Scope |
 | :--- | :--- | :--- |
-| **Static Audit Verified** | `test_compose_network_isolation_and_tls_manifest_hardening` asserts zero host-published ports (`8000`, `5432`, `6379`), `internal: true`, `service_healthy` dependencies, `TLSv1.2 TLSv1.3`, `Strict-Transport-Security`, `server_tokens off`, and `upstream digitwin_api`. | Static file assertion only (**does NOT execute Docker or Nginx**). |
+| **Static Audit Verified** | `test_compose_network_isolation_and_tls_manifest_hardening` asserts zero host-published ports (`8000`, `5432`, `6379`), `internal: true`, `service_healthy` dependencies, `/var/www/certbot:ro`, non-root `USER digitwin`, `TLSv1.2 TLSv1.3`, `Strict-Transport-Security`, `server_tokens off`, and `upstream digitwin_api`. | Static file assertion only (**does NOT execute Docker or Nginx**). |
 | **Local Runtime Verified** | Full `pytest tests/test_digitwin.py -v` (`32 passed` expected post-remediation), `node --check` (`js/app.js` & `static/js/app.js`), `qa_check.py`, and `qa_js_engine.js`. | Windows 10 dev runtime (`SQLite WAL` + in-memory ASGI + local Node). |
 | **Live Linux Integration Still Pending** | `docker compose up --build -d`, Linux `ORTOOLS_AVAILABLE=True` CBC activation, live PostgreSQL 15/PostGIS 3.4 migrations & `pg_dump`/`pg_restore`, live multi-worker Redis rate/lockout/revocation sharing, closed host port `ss` scan, and live HTTPS TLS handshake. | Blocked on current Windows host (`docker`, `psql`, `redis-server`, `nginx`, `openssl` absent; `Wsl/E_ACCESSDENIED`). |
+
+---
+
+## 6. Final Linux Staging Execution Probe & Access Requirement Blockers (`322883a+`)
+
+### 6.1 Host & Cloud Access Probe (Observed Output)
+- **Commands:** `where.exe ssh docker docker-compose wsl az aws gcloud`, `Test-Path "$env:USERPROFILE\.ssh\config"`, `wsl -l -v`
+- **Exit / Output:** `ssh.exe` present (`System32\OpenSSH\ssh.exe`), `.ssh/config` absent (`False`), `.ssh/` access denied in sandbox, `docker` / `docker-compose` / `az` / `aws` / `gcloud` all `NOT_FOUND`, `wsl -l -v` exited `1` (`Wsl/E_ACCESSDENIED`).
+- **Status:** **BLOCKED — NO AUTHORIZED UBUNTU STAGING HOST AVAILABLE** (Requirements `1–15` cannot execute in this session).
+
+### 6.2 Additional Configuration Checks (Inspected & Fixed)
+1. **Internal Network Outbound Connectivity:** `digitwin_internal` (`internal: true` in `docker-compose.yml`) blocks internet egress from `digitwin`, `postgis`, and `redis`. Backend simulation/API logic requires zero outbound internet calls; Leaflet browser map tiles are fetched client-side only.
+2. **ACME Certificate Renewal Compatibility (Fixed):** Audit found `deploy/nginx-tls.conf` served `/.well-known/acme-challenge/` from `/var/www/certbot`, while `docker-compose.yml` previously omitted the `./deploy/certbot:/var/www/certbot:ro` volume mount. Added `./deploy/certbot:/var/www/certbot:ro` to `proxy` and `deploy/certbot/` to `.gitignore`.
+3. **Nginx Health Check Correctness (Fixed):** Updated `proxy.healthcheck` to verify `nginx -t -q && (test -s /run/nginx.pid || test -s /var/run/nginx.pid)` covering Alpine `/run/nginx.pid` cleanly alongside valid config checks.
+4. **Application Startup Without Redis / PostgreSQL:** `depends_on` (`condition: service_healthy`) prevents premature boot in Compose; if bypassed or dropped mid-boot, `Settings.validate_startup_security()` (Redis `ping()`) and `init_db()` (Postgres `get_connection()`) fail closed cleanly (`RuntimeError`) in `strict` mode without silently falling back to SQLite or process memory.
+5. **Secret Handling & Container Privileges:** App container drops root via `USER digitwin` (`UID 10001` in `Dockerfile`); `POSTGRES_PASSWORD` and `DIGITWIN_SECRET_KEY` fail closed if omitted (`${...?...}` in `docker-compose.yml`); certs and migrations mount `:ro`; app secrets pass only to `digitwin`.
+
+### 6.3 Exact Access Requirements to Execute Requirements 1–15
+To run Requirements `1–15` live against actual services, provide **one** of:
+1. SSH access (`host/IP`, `username`, and authorized key/bastion config + `BypassSandbox` permission if remote SSH is needed) to an Ubuntu `22.04`/`24.04` LTS host with Docker Engine `>= 24.0`, Docker Compose v2 `>= 2.20`, OpenSSL, and registry/PyPI access to build `Dockerfile` (`python:3.11-slim`) and pull `postgis/postgis:15-3.4-alpine`, `redis:7-alpine`, `nginx:1.27-alpine`; **OR**
+2. Execute the exact staged checklist in [LINUX_STAGING_RUNBOOK.md](LINUX_STAGING_RUNBOOK.md) directly on the target Ubuntu VM and paste the raw command outputs back here for audit verification before approving **Phase 2**.
+
 

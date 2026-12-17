@@ -86,6 +86,7 @@ services:
     volumes:
       - ./deploy/${NGINX_CONF_FILE:-nginx-tls.conf}:/etc/nginx/conf.d/default.conf:ro
       - ./deploy/certs:/etc/nginx/certs:ro
+      - ./deploy/certbot:/var/www/certbot:ro
     networks:
       - digitwin_edge
       - digitwin_internal
@@ -93,7 +94,7 @@ services:
       digitwin:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "nginx -t -q && test -s /var/run/nginx.pid"]
+      test: ["CMD-SHELL", "nginx -t -q && (test -s /run/nginx.pid || test -s /var/run/nginx.pid)"]
       interval: 15s
       timeout: 5s
       retries: 3

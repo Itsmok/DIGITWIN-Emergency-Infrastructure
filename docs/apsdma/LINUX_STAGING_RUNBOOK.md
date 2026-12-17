@@ -72,8 +72,8 @@ chmod 600 deploy/certs/privkey.pem
 
 ### Option B: State PKI / ACME Certbot Provisioning & Renewal (Pilot Host)
 1. Mount issued CA chain to `deploy/certs/fullchain.pem` and private key to `deploy/certs/privkey.pem`.
-2. Verify HTTP-to-HTTPS ACME challenge path (`/.well-known/acme-challenge/` in `deploy/nginx-tls.conf`).
-3. Renew certificates on cron before expiry and hot-reload Nginx without dropping DB connections:
+2. Ensure `./deploy/certbot/` exists (`mkdir -p deploy/certbot`); HTTP `:80` `/.well-known/acme-challenge/` serves files from `/var/www/certbot` (mounted read-only from `./deploy/certbot`) even while all other HTTP paths redirect to HTTPS `:443`.
+3. Renew certificates via Certbot (`--webroot -w ./deploy/certbot`) and hot-reload Nginx without dropping DB connections:
    ```bash
    docker compose exec proxy nginx -t && docker compose exec proxy nginx -s reload
    ```
