@@ -23,7 +23,7 @@
 - **Edges ($e=(u,v) \in E$):** Partitioned by `is_access_edge(dependency_type)`:
   - **Utility Edges ($E_{\text{util}}$):** Power feeders, water conduits, fiber/telemetry links.
   - **Physical Access Edges ($E_{\text{acc}}$):** Markers `"access"`, `"ambulance"`, `"repair crew"` (`trn-3 -> pwr-1`, `trn-3 -> trn-4`, `trn-pk-2 -> med-pk-1`). Road disruption impedes emergency access/repairs without falsely blacking out connected power busbars at $T+0\text{h}$.
-- **Verified DAG Invariant:** Both seeded regional subgraphs (**Bhimavaram: 22 nodes / 29 edges**; **Palakollu: 10 nodes / 12 edges**) were audited via `validate_graph_integrity()` and verified to have **`is_dag = True`**, **0 cycles**, **0 self-loops**, **0 isolated nodes**, and **0 cross-region edges**. During simulation, a bounded `max_iterations = 30` guard also ensures deterministic termination even if external cyclic data is later introduced.
+- **Verified Seed Topology & Legitimate Feedback Support:** Both seeded demonstration subgraphs (**Bhimavaram: 22 nodes / 30 edges**; **Palakollu: 10 nodes / 12 edges**) were audited via `validate_graph_integrity()` (`is_dag = True`, `0` cycles, `0` self-loops, `0` dangling edges, `0` isolated nodes, `0` cross-region edges). Importantly, DIGITWIN does **not** forbid legitimate real-world mutual feedback loops (e.g., power generation <-> cooling water pumping): `CascadeSimulationEngine` uses bounded fixed-point propagation (`max_iterations = 30`) that converges monotonically on bidirectional dependencies, while `validate_graph_integrity()` distinguishes multi-node `feedback_cycles` from structural errors (`self_loops` and `dangling_edges`).
 
 ---
 

@@ -13,12 +13,12 @@
 ---
 
 ### Q3. How do we prevent circular dependencies from causing infinite loops or inflated impact scores?
-**Answer:** We audited our topology using NetworkX (`validate_graph_integrity()`), fixed a pre-existing 3-node loop (`trn-2 -> trn-3 -> pwr-1`), and verified both Bhimavaram and Palakollu subgraphs are strict Directed Acyclic Graphs (`is_dag = True`, `0` cycles, `0` isolated nodes). Furthermore, `CascadeSimulationEngine` enforces a hard `max_iterations = 30` bound and separates physical road-access links from electrical/water utility feeders so bridge debris blocks repair crews without blacking out connected power substations.
+**Answer:** We audited our seeded topology using NetworkX (`validate_graph_integrity()`), eliminated an unintended 3-node loop (`trn-2 -> trn-3 -> pwr-1`), and verified both demonstration datasets are clean DAGs with zero isolated nodes. At the same time, DIGITWIN does **not** reject real-world bidirectional feedback loops (such as a power station relying on cooling water while supplying power to pumping stations): `CascadeSimulationEngine` executes deterministic propagation bounded by `max_iterations = 30`, separating multi-node `feedback_cycles` diagnostically from invalid `self_loops` (`u -> u`) and `dangling_edges`. It also separates physical road-access links from utility feeders so bridge debris blocks crew transit without falsely blacking out connected power busbars.
 
 ---
 
 ### Q4. Can anonymous visitors tamper with infrastructure states or download audit trails in a government pilot?
-**Answer:** In strict pilot configuration (`DIGITWIN_AUTH_MODE=strict`), unauthenticated callers receive HTTP `401 Unauthorized`, demo evaluation token endpoints are disabled (`403`), and backend RBAC (`require_roles`) enforces 5 permission levels: `readonly_analyst` cannot trigger fault injections, asset repairs, GIS imports, or read `audit_logs` (`403 Forbidden`). All authentication events, mutations, simulations, exports, and GIS imports write immutable records into `audit_logs`.
+**Answer:** In strict pilot configuration (`DIGITWIN_AUTH_MODE=strict`), unauthenticated callers receive HTTP `401 Unauthorized`, demo evaluation token endpoints are disabled (`403`), and backend RBAC (`require_roles`) enforces 5 permission levels: `readonly_analyst` cannot trigger fault injections, asset repairs, GIS imports, or read `audit_logs` (`403 Forbidden`). All authentication events, RBAC denials, mutations, simulations, exports, and GIS imports append records into `audit_logs`, guarded by SQLite `BEFORE UPDATE`/`BEFORE DELETE` abort triggers (note: OS root/file-system administrators can still access raw SQLite files unless migrated to hardened PostgreSQL or external WORM syslog).
 
 ---
 

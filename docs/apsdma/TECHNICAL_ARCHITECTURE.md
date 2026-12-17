@@ -24,7 +24,7 @@ DIGITWIN uses a modular dual-execution architecture:
 1. **Startup:** `main.py` `lifespan()` runs `init_db()`, seeds Bhimavaram (`22` assets) & Palakollu (`10` assets) & `42` DAG edges if empty (automatically migrating legacy cyclic edges), and optionally loads `DIGITWIN_BOOTSTRAP_USERS_JSON`.
 2. **Frontend Initialization:** `detectBackendAvailability()` probes `${API_ORIGIN}/api/health`. If healthy (`status === "healthy"`), `fetchSimulationState()` sends `POST /api/v1/simulation/run` and `POST /api/v1/optimizer/solve`; otherwise `runLocalSimulation()` executes client-side.
 3. **Simulation Execution:** `resolve_scenario_disruptions()` resolves scenario + region + cyclone severity + surge radius into initial hazard shocks, merges stateless request `manual_fault_ids` / `custom_incidents`, excludes `repaired_ids`, constructs a region-scoped DAG, and runs bounded cascade propagation.
-4. **Audit & Telemetry:** API simulation, optimization, fault injection, login, export, and GIS import events append immutable records to `audit_logs`.
+4. **Audit & Telemetry:** API simulation, optimization, fault injection, login, RBAC denial, export, and GIS import events append records to `audit_logs` (protected at the SQL layer against `UPDATE`/`DELETE` via SQLite triggers; host OS file privileges remain outside database scope).
 
 ---
 

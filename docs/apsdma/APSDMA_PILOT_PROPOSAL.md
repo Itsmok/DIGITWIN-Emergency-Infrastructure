@@ -1,13 +1,38 @@
 # DIGITWIN – APSDMA Controlled Institutional Pilot Proposal
 
-## 1. Pilot Objectives & Scope
+## 1. Pilot Objectives, Scope & Proposed Duration
 - **Goal:** Evaluate whether DIGITWIN's multi-sector dependency mapping and recovery prioritization workflows assist district emergency planning officers in analyzing cascading failures under realistic pre-monsoon and cyclone tabletop exercises.
 - **Proposed Geographical Scope:** 1–2 municipalities/mandals in West Godavari District (e.g., Bhimavaram & Palakollu corridors) strictly using department-authorized infrastructure inventories.
-- **Non-Goals:** DIGITWIN will **not** replace existing APSDMA SEOC/DEOC SOPs or issue unverified public warnings during the pilot.
+- **Proposed Duration:** **12–16 weeks total** (across 6 gated phases below, culminating in a formal Go / No-Go evaluation by APSDMA).
+- **Non-Goals & Disclaimer:** DIGITWIN is **not** approved or adopted by APSDMA, holds no official integration today, and will **not** replace SEOC/DEOC SOPs or issue unverified public warnings during the pilot.
+
+### Readiness Classification Matrix
+- **Demonstration-Ready (Current State):** Safe, reproducible tabletop walkthrough using synthetic `[DEMO]` data across dual-mode FastAPI/Netlify execution.
+- **Controlled-Pilot-Ready (Subject to External Verification):** Requires completing Stage B Linux Docker + PostGIS + OR-Tools `CBC` verification, configuring `DIGITWIN_AUTH_MODE=strict` behind TLS, and onboarding Phase 2 sanitized agency datasets.
+- **Operational-Production-Ready (Future State after Pilot):** Requires historical calibration (Phase 4), external CERT-In VAPT closure (Phase 5), SCADA/IMD feed adapters, and formal Government of Andhra Pradesh approval (Phase 6).
 
 ---
 
-## 2. Phased 6-Stage Implementation Roadmap
+## 2. Responsibilities of APSDMA, Participating Agencies & Project Team
+
+| Stakeholder | Pilot Responsibilities |
+| :--- | :--- |
+| **APSDMA (State Lead)** | Define pilot mandal scope, designate pilot Nodal Officer, review cascade/recovery assumptions, enforce governance, chair Phase 6 Go / No-Go review. |
+| **APTRANSCO / DISCOMs, Municipal Water (CDMA), Health Dept, DoT / BSNL, R&B** | Supply sanitized `EPSG:4326` demonstration/pilot asset inventories (`CSV`/`GeoJSON`), validate realistic backup autonomy hours & repair crews, participate in Phase 4 retrospective drills. |
+| **State IT / Security Team (Stage B Hosting)** | Provision Linux/Docker staging environment, TLS reverse proxy certificates, persistent Postgres backups, and oversee external VAPT audit. |
+| **DIGITWIN Engineering Team** | Support Stage B container bring-up, execute Phase 2 GIS onboarding, document Phase 4 model discrepancies transparently, train DEOC/SEOC officers, and hand over codebase/runbooks. |
+
+---
+
+## 3. Measurable Pilot Success Criteria & KPIs
+- **Data Onboarding Quality (Phase 2):** 100% of pilot GIS layers pass CRS (`EPSG:4326`), attribute completeness, and duplicate validation prior to registration.
+- **System Reliability & Latency (Phase 3–5):** Zero silent calculation crashes, 100% audit log capture across mutations/denials, verified online SQLite/PostGIS backup-restore drill, and Linux OR-Tools `CBC` activation verified in staging.
+- **Model Plausibility Review (Phase 4):** Domain engineers review simulated cascade chains for 1–2 past hazard events and document qualitative accuracy & tuning adjustments cleanly (no arbitrary percentage guarantees promised upfront).
+- **Operator Usability (Phase 5):** Pilot DEOC officers complete tabletop report generation (scenario setup → incident inspection → constrained recovery plan → CSV/PDF export) within scheduled drill windows.
+
+---
+
+## 4. Phased 6-Stage Implementation Roadmap
 
 | Phase | Core Activities | Dependencies & Stakeholders | Deliverables & Acceptance Criteria | Est. Effort |
 | :--- | :--- | :--- | :--- | :---: |

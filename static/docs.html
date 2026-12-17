@@ -219,7 +219,7 @@
           <span class="text-[11px] text-amber-400 font-mono">5-Role Government RBAC</span>
         </div>
         <div class="p-4 space-y-2 text-xs text-slate-300">
-          <p>PBKDF2-HMAC-SHA256 authentication, HMAC-SHA256 signed Bearer tokens, per-IP rate limiting (<code class="font-mono">DIGITWIN_RATE_LIMIT_RPM</code>), and immutable audit logging restricted to <code class="font-mono">apsdma_admin</code> / <code class="font-mono">system_admin</code> in <code class="font-mono">DIGITWIN_AUTH_MODE=strict</code>.</p>
+          <p>PBKDF2-HMAC-SHA256 authentication, HMAC-SHA256 signed Bearer tokens (<code class="font-mono">jti</code> revocation on <code class="font-mono">/auth/logout</code>), login brute-force throttling (<code class="font-mono">429</code>), per-IP rate limiting (<code class="font-mono">DIGITWIN_RATE_LIMIT_RPM</code>), and append-only audit logging restricted to <code class="font-mono">apsdma_admin</code> / <code class="font-mono">system_admin</code> in <code class="font-mono">DIGITWIN_AUTH_MODE=strict</code>.</p>
         </div>
       </div>
 

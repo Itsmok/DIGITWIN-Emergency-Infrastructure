@@ -645,4 +645,74 @@ def test_gis_import_failure_transaction_rollback():
     assert "ds-rollback-test" not in ids
 
 
+def test_audit_log_append_only_triggers():
+    """Verifies SQLite BEFORE UPDATE/DELETE triggers block SQL mutation of audit_logs."""
+    import pytest
+    import sqlite3
+    from app.database import db_get_audit_logs, db_write_audit_log, get_connection
+
+    db_write_audit_log("trig_tester", "system_admin", "TEST_EVENT", "audit", "1", "SUCCESS", "127.0.0.1", "trigger verify")
+    rows = db_get_audit_logs(limit=1, action="TEST_EVENT")
+    assert len(rows) == 1
+    target_id = rows[0]["id"]
+
+    conn = get_connection()
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            conn.execute("UPDATE audit_logs SET outcome = 'TAMPERED' WHERE id = ?", (target_id,))
+        with pytest.raises(sqlite3.DatabaseError):
+            conn.execute("DELETE FROM audit_logs WHERE id = ?", (target_id,))
+    finally:
+        conn.close()
+
+
+def test_strict_mode_all_api_endpoints_enforced():
+    """Verifies every /api/v1 operational/schema route rejects anonymous callers with 401 in strict mode."""
+    from fastapi.routing import APIRoute
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from main import app
+
+    exempt = {"/api/health", "/api/v1/auth/login", "/api/v1/auth/demo-token"}
+    old_mode = settings.AUTH_MODE
+    try:
+        settings.AUTH_MODE = "strict"
+        client = TestClient(app)
+        checked = 0
+        for route in app.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            if not route.path.startswith("/api") or route.path in exempt:
+                continue
+            method = "POST" if "POST" in route.methods else "GET"
+            path = route.path.replace("{asset_id}", "pwr-4")
+            resp = client.request(method, path, json={})
+            assert resp.status_code == 401, f"Endpoint {method} {path} returned {resp.status_code} instead of 401 in strict mode"
+            checked += 1
+        assert checked >= 15
+    finally:
+        settings.AUTH_MODE = old_mode
+
+
+def test_legitimate_feedback_cycle_simulation():
+    """Verifies bidirectional dependency feedback loops converge cleanly without false rejection."""
+    assets = [
+        {"id": "P1", "name": "Power Plant", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "t", "criticality": 5, "backup_cap_hours": 0},
+        {"id": "W1", "name": "Cooling Water", "sector": "WTR", "lat": 16.51, "lng": 81.51, "region": "t", "criticality": 4, "backup_cap_hours": 2},
+        {"id": "M1", "name": "Hospital", "sector": "MED", "lat": 16.52, "lng": 81.52, "region": "t", "criticality": 5, "backup_cap_hours": 4},
+    ]
+    edges = [
+        {"from_asset_id": "P1", "to_asset_id": "W1", "dependency_type": "primary_feed", "weight": 1.0},
+        {"from_asset_id": "W1", "to_asset_id": "P1", "dependency_type": "cooling_water", "weight": 1.0},
+        {"from_asset_id": "P1", "to_asset_id": "M1", "dependency_type": "primary_feed", "weight": 1.0},
+    ]
+    eng = CascadeSimulationEngine(assets, edges)
+    integrity = eng.validate_graph_integrity()
+    assert integrity["feedback_cycles"] == [["P1", "W1"]]
+    res_t0 = eng.run_simulation(["W1"], time_hour=0)
+    assert res_t0["resilience_score"] == 17.9
+    res_t4 = eng.run_simulation(["W1"], time_hour=4)
+    assert res_t4["resilience_score"] == 0.0
+
+
 

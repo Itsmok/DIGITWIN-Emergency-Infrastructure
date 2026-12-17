@@ -52,3 +52,20 @@ DIGITWIN makes **no** assumption about pre-approved cloud providers. Three gover
 - **PostGIS Schema Forward & Rollback Migrations:**
   - Apply: `psql -U <user> -d <db> -f app/migrations/001_postgis_schema.sql`
   - Reverse: `psql -U <user> -d <db> -f app/migrations/002_rollback.sql`
+
+---
+
+## Reproducible Linux Staging Verification Checklist (Required Before Pilot Sign-Off)
+The following checks are **not yet verified** due to absent Docker/PostgreSQL/WSL on the current Windows host and must pass in order on the Linux pilot server:
+
+| # | Verification Item | Exact Command / Procedure | Status on Current Host |
+| :---: | :--- | :--- | :--- |
+| 1 | Docker image build | `docker compose build --no-cache digitwin` | **UNVERIFIED (No Docker CLI)** |
+| 2 | Docker Compose startup | `docker compose --profile pilot-db --profile pilot-proxy up -d && docker compose ps` | **UNVERIFIED (No Docker CLI)** |
+| 3 | PostgreSQL/PostGIS forward & rollback migrations | `docker compose exec postgis psql -U $POSTGRES_USER -d $POSTGRES_DB -f /docker-entrypoint-initdb.d/001_postgis_schema.sql` and test `002_rollback.sql` cleanly | **UNVERIFIED (No PostgreSQL)** |
+| 4 | Backend runtime connectivity to PostGIS | Wire SQLAlchemy/psycopg driver in repository layer (`app/database.py`), point `DATABASE_URL` to PostGIS, run `/api/v1/assets` & `/api/v1/gis/features` | **UNVERIFIED (Driver & Live DB Pending)** |
+| 5 | Linux OR-Tools CBC activation | `docker compose exec digitwin python -c "from app.core.optimizer import ORTOOLS_AVAILABLE; assert ORTOOLS_AVAILABLE"` and run `pytest tests/test_digitwin.py` inside container | **UNVERIFIED (No Linux Runtime)** |
+| 6 | HTTPS/TLS termination & reverse proxy | Configure TLS 1.3 certs + HSTS in `deploy/nginx.conf`, verify `curl -I https://<host>/api/health` | **UNVERIFIED (Nginx Not Run)** |
+| 7 | Postgres `pg_dump` + container volume restore drill | `docker compose exec postgis pg_dump -U $POSTGRES_USER $POSTGRES_DB > pilot.sql` and test clean restore into fresh volume (Note: SQLite `scripts/backup_db.py` **was** verified locally) | **SQLite Verified / PostGIS Pending** |
+| 8 | Multi-worker Redis rate limiting | Configure Redis store for `RateLimitMiddleware` & `LoginAttemptTracker` across `--workers >= 2` | **PENDING IMPLEMENTATION FOR HA** |
+| 9 | Structured logs, monitoring & container recovery | Verify `docker logs digitwin-platform`, `RESTART` recovery (`docker kill -s SIGTERM` + data persistence), and uptime probe alerts | **UNVERIFIED (No Docker CLI)** |

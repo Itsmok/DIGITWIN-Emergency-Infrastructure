@@ -1,7 +1,7 @@
 """
 DIGITWIN: Database Session & SQLite Data Layer
 Provides WAL-enabled SQLite connection management, schema migrations,
-RBAC user storage, immutable audit logging, GIS dataset provenance,
+RBAC user storage, trigger-enforced append-only audit logging, GIS dataset provenance,
 and optional SQLAlchemy ORM Base compatibility.
 """
 
@@ -176,6 +176,22 @@ def init_db():
             expires_at INTEGER NOT NULL,
             revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
+        """)
+
+        # Enforce append-only SQLite protection on audit_logs against SQL UPDATE/DELETE mutations
+        cur.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+        BEFORE UPDATE ON audit_logs
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_logs is append-only: UPDATE forbidden');
+        END;
+        """)
+        cur.execute("""
+        CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+        BEFORE DELETE ON audit_logs
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE forbidden');
+        END;
         """)
 
         conn.commit()

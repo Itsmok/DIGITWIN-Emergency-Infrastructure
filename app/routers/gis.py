@@ -44,7 +44,7 @@ class CSVImportRequest(BaseModel):
 
 
 @router.get("/layers")
-def get_supported_layers():
+def get_supported_layers(principal: dict = Depends(resolve_principal)):
     """Lists all supported APSDMA geospatial layer schemas and formats."""
     return {
         "supported_layers": list(SUPPORTED_LAYER_TYPES),
@@ -179,7 +179,7 @@ def list_imported_gis_features(
 
 
 @router.get("/template/geojson")
-def get_sample_geojson_template():
+def get_sample_geojson_template(principal: dict = Depends(resolve_principal)):
     """Returns a strictly labeled synthetic sample GeoJSON template demonstrating APSDMA ingestion formatting."""
     return {
         "type": "FeatureCollection",
@@ -206,7 +206,7 @@ def get_sample_geojson_template():
 
 
 @router.get("/template/csv")
-def get_sample_csv_template():
+def get_sample_csv_template(principal: dict = Depends(resolve_principal)):
     """Returns a strictly labeled synthetic CSV import template."""
     csv_body = (
         "feature_id,name,sector,lat,lng,district,mandal,criticality,capacity\n"

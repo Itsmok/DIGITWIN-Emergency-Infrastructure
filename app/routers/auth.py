@@ -229,5 +229,5 @@ def get_audit_logs(
     actor: Optional[str] = Query(None),
     principal: dict = Depends(require_roles("apsdma_admin", "system_admin", strict_admin=True)),
 ):
-    """Returns immutable operation audit logs. Restricted to APSDMA / System Administrators."""
+    """Returns append-only operation audit logs. Restricted to APSDMA / System Administrators."""
     return db_get_audit_logs(limit=limit, action=action, actor=actor)
