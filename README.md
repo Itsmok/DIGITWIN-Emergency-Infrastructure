@@ -73,16 +73,20 @@ DIGITWIN is designed for instant 1-click startup with zero complex configuration
 
 ---
 
-### Method 2: Containerized Execution (Docker & Docker Compose)
+### Method 2: Containerized Execution (Docker & Docker Compose — Linux OR-Tools MIP Enabled)
 
-Deploy the complete stack including PostgreSQL with PostGIS extensions:
+Deploy the FastAPI application container cleanly using the bundled `Dockerfile` and `docker-compose.yml` (uses Python 3.11-slim with Linux `ortools` CBC solver enabled and local SQLite persistence in `digitwin.db`):
 
 ```bash
 docker compose up --build
 ```
 
 - **Dashboard:** [http://localhost:8000](http://localhost:8000)
-- **Database:** PostgreSQL running on port `5432` with PostGIS spatial extensions enabled.
+- **Verify Linux OR-Tools Activation Inside Container:**
+  ```bash
+  docker compose exec digitwin python -c "from app.core.optimizer import ORTOOLS_AVAILABLE; print('ORTOOLS_AVAILABLE:', ORTOOLS_AVAILABLE)"
+  ```
+- **Health Check:** [http://localhost:8000/api/health](http://localhost:8000/api/health) returns `"ortools_available": true` when Google OR-Tools native libraries load cleanly on Linux/Docker, and transparently falls back to `"DigiTwin Heuristic Priority Knapsack"` on restricted Windows hosts (`[WinError 4551]`).
 
 ---
 
@@ -100,49 +104,49 @@ DIGITWIN includes an autonomous client-side fallback engine in `js/app.js`. If d
 All demonstration assets have verified latitude and longitude coordinates placed inside valid regional bounding boxes. Demonstration assets are synthetic and clearly tagged.
 
 ### 3.1 Bhimavaram Central District (22 Demonstration Assets)
-*Bounding Box:* $[16.510^\circ\text{N}, 81.490^\circ\text{E}]$ to $[16.565^\circ\text{N}, 81.545^\circ\text{E}]$
+*Bounding Box:* $[16.470^\circ\text{N}, 81.440^\circ\text{E}]$ to $[16.595^\circ\text{N}, 81.545^\circ\text{E}]$ (5 PWR, 5 WTR, 4 MED, 4 TEL, 4 TRN)
 
-| Asset ID | Asset Name | Sector | Latitude | Longitude | Criticality | Backup Fuel | Primary Dependency |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `pwr-1` | Substation Alpha (220kV) | Power | 16.5448 | 81.5212 | 5 (Critical) | 0 hrs | Grid Feed |
-| `pwr-2` | Substation Beta (132kV) | Power | 16.5285 | 81.5120 | 4 (High) | 0 hrs | Grid Feed |
-| `pwr-3` | Thermal Generation Unit | Power | 16.5580 | 81.5420 | 5 (Critical) | 0 hrs | Regional Transmission |
-| `pwr-4` | Solar Microgrid Hub | Power | 16.5150 | 81.4950 | 3 (Medium) | 4 hrs | Battery Bank |
-| `wtr-1` | Central Water Treatment Plant | Water | 16.5390 | 81.5180 | 5 (Critical) | 6 hrs | `pwr-1` (Substation Alpha) |
-| `wtr-2` | North Pumping Station | Water | 16.5490 | 81.5290 | 4 (High) | 4 hrs | `pwr-1` (Substation Alpha) |
-| `wtr-3` | Elevated Storage Reservoir | Water | 16.5310 | 81.5250 | 3 (Medium) | 8 hrs | `wtr-2` (Pumping Station) |
-| `wtr-4` | Wastewater Treatment Plant | Water | 16.5220 | 81.5050 | 3 (Medium) | 4 hrs | `pwr-2` (Substation Beta) |
-| `med-1` | Government General Hospital | Medical | 16.5410 | 81.5230 | 5 (Critical) | 8 hrs | `pwr-1`, `wtr-1` |
-| `med-2` | Trauma Care Center | Medical | 16.5350 | 81.5150 | 4 (High) | 6 hrs | `pwr-2`, `wtr-1` |
-| `med-3` | Red Cross Medical Clinic | Medical | 16.5480 | 81.5320 | 3 (Medium) | 4 hrs | `pwr-1`, `wtr-2` |
-| `med-4` | District Medical Supply Store | Medical | 16.5260 | 81.5190 | 3 (Medium) | 6 hrs | `pwr-2`, `trn-1` |
-| `tel-1` | Central Telecom Exchange | Telecom | 16.5380 | 81.5220 | 5 (Critical) | 8 hrs | `pwr-1` (Substation Alpha) |
-| `tel-2` | Cellular Tower North-Alpha | Telecom | 16.5520 | 81.5310 | 3 (Medium) | 4 hrs | `pwr-1`, `tel-1` |
-| `tel-3` | Cellular Tower South-Beta | Telecom | 16.5240 | 81.5080 | 3 (Medium) | 4 hrs | `pwr-2`, `tel-1` |
-| `tel-4` | Microwave Repeater Station | Telecom | 16.5610 | 81.5380 | 4 (High) | 6 hrs | `pwr-3`, `tel-1` |
-| `tel-5` | Emergency Police Radio Mast | Telecom | 16.5360 | 81.5200 | 5 (Critical) | 10 hrs | `pwr-1`, `pwr-2` |
-| `trn-1` | District Collectorate Road Hub | Transport | 16.5370 | 81.5210 | 4 (High) | 0 hrs | `tel-5` (Traffic Signals) |
-| `trn-2` | Railway Station Arterial Corridor | Transport | 16.5430 | 81.5260 | 4 (High) | 0 hrs | `pwr-1` (Traction Power) |
-| `trn-3` | North River Bridge Corridor | Transport | 16.5510 | 81.5280 | 5 (Critical) | 0 hrs | Civil Structure |
-| `trn-4` | South Evacuation Highway Hub | Transport | 16.5180 | 81.5100 | 4 (High) | 0 hrs | Civil Corridor |
-| `trn-5` | Emergency Relief Supply Depot | Transport | 16.5320 | 81.5140 | 4 (High) | 6 hrs | `trn-1`, `wtr-1` |
+| Asset ID | Asset Name | Sector | Latitude | Longitude | Criticality | Backup Fuel |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `pwr-3` | [DEMO] Thermal Power Station | Power | 16.595 | 81.440 | 5 (Critical) | 0 hrs |
+| `pwr-1` | [DEMO] Grid Substation Alpha | Power | 16.570 | 81.490 | 5 (Critical) | 0 hrs |
+| `pwr-4` | [DEMO] Solar/BESS Microgrid Hub | Power | 16.535 | 81.470 | 3 (Medium) | 8 hrs |
+| `pwr-2` | [DEMO] Grid Substation Beta | Power | 16.495 | 81.545 | 4 (High) | 0 hrs |
+| `pwr-5` | [DEMO] West Industrial Substation | Power | 16.480 | 81.450 | 3 (Medium) | 0 hrs |
+| `wtr-5` | [DEMO] River Intake Sluice Gate | Water | 16.590 | 81.465 | 4 (High) | 1 hr |
+| `wtr-1` | [DEMO] Central Water Treatment Plant | Water | 16.555 | 81.480 | 5 (Critical) | 3 hrs |
+| `wtr-2` | [DEMO] North Booster Pumping Station | Water | 16.585 | 81.520 | 4 (High) | 2 hrs |
+| `wtr-3` | [DEMO] South Water Reservoir & Tank | Water | 16.480 | 81.530 | 3 (Medium) | 6 hrs |
+| `wtr-4` | [DEMO] District Potable Distribution Grid | Water | 16.520 | 81.535 | 4 (High) | 1 hr |
+| `med-1` | [DEMO] Apex Multi-Specialty Hospital | Medical | 16.530 | 81.525 | 5 (Critical) | 4 hrs |
+| `med-2` | [DEMO] Trauma & Dialysis Center | Medical | 16.550 | 81.540 | 4 (High) | 3 hrs |
+| `med-3` | [DEMO] District Community Clinic | Medical | 16.485 | 81.520 | 3 (Medium) | 2 hrs |
+| `med-4` | [DEMO] Medical Cold Storage Facility | Medical | 16.525 | 81.500 | 4 (High) | 5 hrs |
+| `tel-1` | [DEMO] Central Optical Fiber Exchange | Telecom | 16.520 | 81.525 | 4 (High) | 4 hrs |
+| `tel-2` | [DEMO] North Cellular Tower Alpha | Telecom | 16.565 | 81.535 | 3 (Medium) | 2 hrs |
+| `tel-3` | [DEMO] South Cellular Tower Beta | Telecom | 16.470 | 81.530 | 3 (Medium) | 2 hrs |
+| `tel-4` | [DEMO] Emergency Dispatch Radio Trunk | Telecom | 16.538 | 81.532 | 5 (Critical) | 6 hrs |
+| `trn-1` | [DEMO] Emergency Transit Depot | Transport | 16.500 | 81.515 | 4 (High) | 2 hrs |
+| `trn-2` | [DEMO] Metro Traffic Signal Control Hub | Transport | 16.540 | 81.510 | 3 (Medium) | 3 hrs |
+| `trn-3` | [DEMO] North River Arterial Bridge | Transport | 16.575 | 81.505 | 4 (High) | 0 hrs |
+| `trn-4` | [DEMO] Logistics Relief Yard | Transport | 16.490 | 81.540 | 3 (Medium) | 2 hrs |
 
 ---
 
 ### 3.2 Palakollu Coastal Corridor (10 Demonstration Assets)
-*Bounding Box:* $[16.515^\circ\text{N}, 81.715^\circ\text{E}]$ to $[16.545^\circ\text{N}, 81.745^\circ\text{E}]$
+*Bounding Box:* $[16.518^\circ\text{N}, 81.719^\circ\text{E}]$ to $[16.537^\circ\text{N}, 81.741^\circ\text{E}]$ (2 PWR, 2 WTR, 2 MED, 2 TEL, 2 TRN)
 
 Assets:
-- `pwr-pk-1`: Palakollu Town Main Substation (132kV)
-- `pwr-pk-2`: Coastal Feeder Distribution Substation (33kV)
-- `wtr-pk-1`: Municipal Water Works
-- `wtr-pk-2`: Drainage Pumping Station
-- `med-pk-1`: Area Hospital Palakollu
-- `med-pk-2`: Coastal Primary Health Center
-- `tel-pk-1`: Palakollu BSNL Telecom Exchange
-- `tel-pk-2`: Coastal Cellular Tower
-- `trn-pk-1`: Palakollu RTC Bus Terminal Corridor
-- `trn-pk-2`: Canal Overbridge Access Arterial
+- `pwr-pk-1`: [DEMO] Palakollu 132kV Primary Substation (`16.532, 81.724`)
+- `pwr-pk-2`: [DEMO] Palakollu East Feeder Substation (`16.518, 81.738`)
+- `wtr-pk-1`: [DEMO] Palakollu Water Treatment Plant (`16.526, 81.721`)
+- `wtr-pk-2`: [DEMO] Palakollu Elevated Storage Reservoir (`16.535, 81.735`)
+- `med-pk-1`: [DEMO] Palakollu Area Government Hospital (`16.528, 81.731`)
+- `med-pk-2`: [DEMO] Palakollu Community Health Center (`16.521, 81.725`)
+- `tel-pk-1`: [DEMO] Palakollu Central Telecom Exchange (`16.529, 81.728`)
+- `tel-pk-2`: [DEMO] Palakollu Emergency Cellular Mast (`16.537, 81.741`)
+- `trn-pk-1`: [DEMO] Palakollu RTC Transit Terminal (`16.524, 81.727`)
+- `trn-pk-2`: [DEMO] Palakollu Canal Arterial Bridge (`16.531, 81.719`)
 
 ---
 
@@ -210,10 +214,10 @@ The platform evaluates 4 distinct recovery policies to provide comparative insig
 
 | Strategy | Algorithmic Formulation | Primary Benefit | Trade-off |
 | :--- | :--- | :--- | :--- |
-| **1. Balanced MIP** *(Default)* | Multi-objective Google OR-Tools solver with downstream multiplier weights. | Highest total system resilience restoration within resource limits. | Requires diverse resource pools. |
-| **2. Criticality First** | Greedy priority queue sorted strictly by $\text{Criticality}_i \in [1, 5]$. | Guarantees tier-5 hospitals and major substations get first call. | May starve lower-tier assets that unlock wide cascades. |
-| **3. Cost-Efficiency** | Knapsack ranking by $\frac{\text{RestorationScore}_i}{\text{RepairCost}_i}$. | Restores the maximum number of assets per dollar spent. | May postpone expensive critical substations. |
-| **4. Fast Restoration** | Sorted ascending by estimated repair duration: $\min \text{Duration}_i$. | Rapidly increases the count of operational assets in early hours. | Low initial impact on major regional backbone nodes. |
+| **1. Cascading Bottleneck Multiplier** *(Default)* | Maximizes direct criticality plus downstream cascade multiplier (`bottleneck_cascade`). | Highest total system resilience restoration per resource allocation. | May postpone isolated tier-3 leaf nodes. |
+| **2. Life-Safety First** | Prioritizes Medical (`MED`) & Water (`WTR`) lifelines above utility distribution (`life_safety`). | Protects ICU beds, dialysis, and clean potable water immediately. | Can delay clearing upstream power/transport bottlenecks. |
+| **3. Rapid Feasibility** | Ranks actions by shortest duration and highest cost-efficiency (`rapid_feasibility`). | Restores maximum number of assets quickly in early hours. | Lower initial uplift on major high-capacity stations. |
+| **4. Balanced Multi-Criteria** | Composite weighting balancing criticality, downstream impact, duration, and cost (`balanced`). | Steady restoration progress across multiple constraints. | Neither purely cascade-maximal nor purely speed-first. |
 
 ---
 
