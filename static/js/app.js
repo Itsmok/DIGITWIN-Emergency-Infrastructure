@@ -1805,9 +1805,9 @@ window.selectAndInspectAsset = function(assetId, openDrawer = true) {
             const pStatus = parent ? parent.status : 'unknown';
             const dotColor = pStatus === 'operational' ? 'bg-emerald-500' : (pStatus === 'disrupted' ? 'bg-rose-500' : 'bg-amber-500');
             return `
-              <div onclick="selectAndInspectAsset('${pId}')" class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between cursor-pointer hover:border-slate-700 transition">
-                <span class="flex items-center gap-1.5 text-slate-200 truncate"><span class="w-2 h-2 rounded-full ${dotColor}"></span> ${parent ? parent.name : pId}</span>
-                <span class="text-[10px] text-slate-400 font-mono">${e.dependency_type || e.type}</span>
+              <div onclick="selectAndInspectAsset('${pId}')" class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer hover:border-slate-700 transition">
+                <span class="flex items-center gap-1.5 text-slate-200 min-w-0 flex-1 truncate"><span class="w-2 h-2 rounded-full ${dotColor} shrink-0"></span><span class="truncate">${escapeHtml(parent ? parent.name : pId)}</span></span>
+                <span class="text-[10px] text-slate-400 font-mono shrink-0 text-right max-w-[42%] truncate">${escapeHtml(e.dependency_type || e.type)}</span>
               </div>
             `;
           }).join('') : '<div class="text-[11px] text-slate-500 italic">Independent root feeder (No upstream dependencies)</div>'}
@@ -1823,9 +1823,9 @@ window.selectAndInspectAsset = function(assetId, openDrawer = true) {
             const cStatus = child ? child.status : 'unknown';
             const dotColor = cStatus === 'operational' ? 'bg-emerald-500' : (cStatus === 'disrupted' ? 'bg-rose-500' : 'bg-amber-500');
             return `
-              <div onclick="selectAndInspectAsset('${cId}')" class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between cursor-pointer hover:border-slate-700 transition">
-                <span class="flex items-center gap-1.5 text-slate-200 truncate"><span class="w-2 h-2 rounded-full ${dotColor}"></span> ${child ? child.name : cId}</span>
-                <span class="text-[10px] text-slate-400 font-mono">${e.dependency_type || e.type}</span>
+              <div onclick="selectAndInspectAsset('${cId}')" class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer hover:border-slate-700 transition">
+                <span class="flex items-center gap-1.5 text-slate-200 min-w-0 flex-1 truncate"><span class="w-2 h-2 rounded-full ${dotColor} shrink-0"></span><span class="truncate">${escapeHtml(child ? child.name : cId)}</span></span>
+                <span class="text-[10px] text-slate-400 font-mono shrink-0 text-right max-w-[42%] truncate">${escapeHtml(e.dependency_type || e.type)}</span>
               </div>
             `;
           }).join('') : '<div class="text-[11px] text-slate-500 italic">Terminal consumer (No downstream dependents)</div>'}
@@ -2440,13 +2440,25 @@ window.downloadReport = function(format = 'csv') {
     showToast('Incident Assessment Report downloaded as CSV.', 'success');
   } else if (format === 'pdf') {
     if (state.apiAvailable && state.customIncidents.length === 0) {
-      window.open(
-        `${API_PREFIX}/export/report/html?scenario_id=${encodeURIComponent(state.activeScenario)}&region=${encodeURIComponent(state.activeRegion)}&time_hour=${state.simTime}&cyclone_severity=${encodeURIComponent(state.cycloneSeverity)}&surge_radius_km=${state.cycloneSurgeKm}`,
-        '_blank'
-      );
-    } else {
-      openReportModal();
+      const reportUrl = `${API_PREFIX}/export/report/html?scenario_id=${encodeURIComponent(state.activeScenario)}&region=${encodeURIComponent(state.activeRegion)}&time_hour=${state.simTime}&cyclone_severity=${encodeURIComponent(state.cycloneSeverity)}&surge_radius_km=${state.cycloneSurgeKm}`;
+      const win = window.open(reportUrl, '_blank');
+      if (!win) {
+        window.location.href = reportUrl;
+      }
+      return;
     }
+    const previewEl = document.getElementById('reportModalPreview');
+    if (previewEl) {
+      const htmlDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>DIGITWIN Assessment Report</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0a0f1d;color:#e2e8f0;padding:24px;}@media print{body{background:#fff;color:#0f172a;}}</style></head><body>${previewEl.innerHTML}<script>window.onload=function(){window.print();};</script></body></html>`;
+      const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8;' });
+      const blobUrl = URL.createObjectURL(blob);
+      const printWin = window.open(blobUrl, '_blank');
+      if (printWin) {
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+        return;
+      }
+    }
+    window.print();
   }
 };
 
@@ -2578,7 +2590,9 @@ const sidebarBackdrop = document.getElementById('sidebarBackdrop');
 
 function openSidebar() {
   if (!navSidebar) return;
+  window.scrollTo(0, 0);
   navSidebar.classList.remove('-translate-x-full');
+  navSidebar.classList.add('translate-x-0');
   if (sidebarBackdrop) {
     sidebarBackdrop.classList.remove('hidden');
     void sidebarBackdrop.offsetWidth;
@@ -2589,6 +2603,7 @@ function openSidebar() {
 
 function closeSidebar() {
   if (!navSidebar) return;
+  navSidebar.classList.remove('translate-x-0');
   navSidebar.classList.add('-translate-x-full');
   if (sidebarBackdrop) {
     sidebarBackdrop.classList.remove('opacity-100');
