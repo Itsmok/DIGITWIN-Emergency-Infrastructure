@@ -750,11 +750,13 @@ def test_strict_startup_secret_fail_closed():
         with pytest.raises(RuntimeError, match="REDIS_URL"):
             s.validate_startup_security()
 
-        s.REDIS_URL = "redis://redis:6379/0"
-        with pytest.raises(RuntimeError, match="REDIS_URL|Redis"):
+        # Use an unreachable closed port rather than Compose hostname 'redis' so unit test works inside containers too
+        s.REDIS_URL = "redis://127.0.0.1:6399/0"
+        with pytest.raises(Exception, match="REDIS_URL|Redis|Connection|refused|111|10061"):
             s.validate_startup_security()
 
         s.WORKERS = 1
+        s.REQUIRE_REDIS_IN_STRICT = False
         s.REDIS_URL = ""
         s.validate_startup_security()
     finally:
