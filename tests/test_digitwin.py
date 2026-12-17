@@ -668,7 +668,6 @@ def test_audit_log_append_only_triggers():
 
 def test_strict_mode_all_api_endpoints_enforced():
     """Verifies every /api/v1 operational/schema route rejects anonymous callers with 401 in strict mode."""
-    from fastapi.routing import APIRoute
     from fastapi.testclient import TestClient
     from app.config import settings
     from main import app
@@ -679,16 +678,19 @@ def test_strict_mode_all_api_endpoints_enforced():
         settings.AUTH_MODE = "strict"
         client = TestClient(app)
         checked = 0
-        for route in app.routes:
-            if not isinstance(route, APIRoute):
+        paths = app.openapi().get("paths", {})
+        for raw_path, ops in paths.items():
+            if not raw_path.startswith("/api") or raw_path in exempt:
                 continue
-            if not route.path.startswith("/api") or route.path in exempt:
-                continue
-            method = "POST" if "POST" in route.methods else "GET"
-            path = route.path.replace("{asset_id}", "pwr-4")
-            resp = client.request(method, path, json={})
-            assert resp.status_code == 401, f"Endpoint {method} {path} returned {resp.status_code} instead of 401 in strict mode"
-            checked += 1
+            for method in ops.keys():
+                if method.lower() not in ("get", "post", "put", "delete", "patch"):
+                    continue
+                test_path = raw_path.replace("{asset_id}", "pwr-4")
+                resp = client.request(method.upper(), test_path, json={})
+                assert resp.status_code == 401, (
+                    f"Endpoint {method.upper()} {test_path} returned {resp.status_code} instead of 401 in strict mode"
+                )
+                checked += 1
         assert checked >= 15
     finally:
         settings.AUTH_MODE = old_mode
