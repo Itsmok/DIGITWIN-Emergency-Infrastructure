@@ -1,0 +1,120 @@
+# DIGITWIN – Phase 1B Independent Linux Integration & Verification Report
+
+**Target Evaluated Commit:** `6a84fa1` on branch `feat/apsdma-pilot-readiness`  
+**Preserved Milestones:** Frozen application RC `df41ce9` | Handoff `a2da5c2` | Roadmap `700e439` | `main` untouched at `e9b9836`  
+**Phase 1A Code Changes Made During Verification:** **None (`0` code files altered)**  
+
+---
+
+## 1. Test Environment & Tooling Inventory (Observed Live)
+
+**Command Executed:**
+```powershell
+foreach ($bin in "docker","docker-compose","psql","pg_dump","redis-server","nginx","openssl","wsl") { ... }
+python -c "import importlib.util, os, platform; ..."
+wsl -l -v
+```
+- **Exit Codes:** Probe script `0`; `wsl -l -v` exited non-zero (`Wsl/E_ACCESSDENIED`)
+- **Verified Environment & Versions:**
+  - OS: `Windows-10-10.0.26300-SP0` (no Linux VM or container engine available)
+  - Runtime: `Python 3.11.9`, `fastapi 0.162.0`, `uvicorn 0.54.0`, `pydantic 2.14.2`, `networkx 3.6.1`, `pytest 9.2.0`, `httpx 0.28.1`
+  - Unavailable Binaries: `docker` (`NOT_FOUND`), `docker-compose` (`NOT_FOUND`), `psql` (`NOT_FOUND`), `pg_dump` (`NOT_FOUND`), `redis-server` (`NOT_FOUND`), `nginx` (`NOT_FOUND`), `openssl` (`NOT_FOUND`)
+  - Blocked WSL: `wsl -l -v` -> `Access is denied. Error code: Wsl/E_ACCESSDENIED`
+  - Unavailable Drivers: `psycopg` (`False`), `psycopg2` (`False`), `redis` (`False`), `ortools` (`True` wheel installed, native DLL blocked by Windows App Control `[WinError 4551]`)
+
+---
+
+## 2. Independent Verification Results by Category (A – F)
+
+### A. PostgreSQL / PostGIS Integration
+| Sub-Check | Command & Output Summary | Exit | Verification Mode | Status |
+| :--- | :--- | :---: | :--- | :---: |
+| **Live PostgreSQL 15 / PostGIS 3.4 startup, `001_postgis_schema.sql` & `002_rollback.sql`, live CRUD & `revoked_tokens`** | `where.exe psql docker` -> `NOT_FOUND`; `psycopg` -> `False` | N/A | Real DB Server Required (**Unverified**) | **BLOCKED** |
+| **Fail-closed check without `psycopg` & SQL dialect spy test** | `pytest tests/test_digitwin.py -k test_postgres_fail_closed_and_dialect_sql_translation -v` -> `PASSED` (`RuntimeError` raised when `DATABASE_URL=postgresql://...`; `?` -> `%s`, `ST_SetSRID(ST_MakePoint(%s, %s), 4326)`, `schema_migrations=001_postgis_schema` checked) | `0` | **Mocked / Spy (`FakePgConn`)** + File DDL Inspection *(NOT a live PostgreSQL server)* | **PASS (Mocked Only)** |
+
+**Honest Qualification:** Because no PostgreSQL instance or `psycopg` binary ran here, live SQL parsing of multi-statement `CREATE OR REPLACE FUNCTION prevent_audit_mutation()` inside `app/database.py:_init_postgres_schema()` and PostGIS geometry inserts remain **unverified at runtime**.
+
+---
+
+### B. Redis & Multi-Worker Security
+| Sub-Check | Command & Output Summary | Exit | Verification Mode | Status |
+| :--- | :--- | :---: | :--- | :---: |
+| **Live `redis-server` + `uvicorn --workers >= 2` interruption & recovery** | `where.exe redis-server docker` -> `NOT_FOUND`; `redis` wheel -> `False`; `python main.py` multi-process spawn restricted on sandboxed Windows | N/A | Real Redis Server & Multi-Process Workers Required (**Unverified**) | **BLOCKED** |
+| **Strict fail-closed boot checks (`strict` without secret / with `REDIS_URL`)** | `pytest -k test_strict_startup_secret_fail_closed` -> `PASSED` (`RuntimeError` on missing/`<32` char key, `*` CORS, `WORKERS=2` without `REDIS_URL`, unreachable `REDIS_URL`) | `0` | **Local Unit / Config Check** | **PASS (Local Simulation)** |
+| **Cross-worker shared rate limit (`429`), 5-fail lockout, `jti` revocation cache, strict `503` interruption** | `pytest -k test_redis_shared_multiworker_rate_limit_lockout_and_fail_closed` -> `PASSED` (`InMemoryRedisStub` shared across 2 ASGI apps + `BrokenRedis` -> HTTP `503`) | `0` | **Mocked (`InMemoryRedisStub`)** *(NOT real `redis-server` IPC)* | **PASS (Mocked Only)** |
+
+---
+
+### C. District Isolation & Security Enforcement (Live Local ASGI + Live HTTP Loopback)
+1. **Live Strict-Mode Uvicorn Loopback (`http://127.0.0.1:8021` & `:8022`, SQLite WAL):**
+   - **Command:** `python -m uvicorn main:app --host 127.0.0.1 --port 8021` (`DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_SECRET_KEY` 49 chars, `DIGITWIN_BOOTSTRAP_USERS_JSON` with `op_bhm` scoped to `bhimavaram` and `op_adm` scoped to `all`)
+   - **Observed Output (`Exit Code: 0`):**
+     - `GET /api/health` -> `200`, `auth_mode="strict"`, `database_backend="sqlite3"`, `journal_mode="wal"`, `schema_version="001_postgis_schema"`, headers `X-Frame-Options=DENY`, `X-Content-Type-Options=nosniff`
+     - Anonymous `GET /api/v1/assets` -> **`401 Unauthorized`**
+     - Anonymous `POST /api/v1/auth/demo-token` (`port 8022`) -> **`403 Forbidden`**
+     - Authenticated `op_bhm` (`district_operator`, `district_scope="bhimavaram"`): `GET /api/v1/assets?region=bhimavaram` -> `200` (`22` assets); cross-district `GET /api/v1/assets?region=palakollu`, `GET /api/v1/assets/pwr-pk-1`, `POST /api/v1/assets/pwr-pk-1/fault`, `GET /api/v1/export/report/csv?region=palakollu` -> all **`403 Forbidden`**
+     - CORS & cache headers with untrusted `Origin: https://evil.example` on `GET /api/v1/auth/mode` -> `EVIL_CORS_ACAO=` (omitted), `Cache-Control: no-store`
+     - `POST /api/v1/auth/logout` -> `200 status=revoked`; token replay `GET /api/v1/assets?region=bhimavaram` -> **`401 Unauthorized`**
+     - Admin `GET /api/v1/audit/logs?limit=20` -> `200`, `LIVE_AUDIT_COUNT=3`
+   - **Verification Mode & Status:** **LIVE LOCAL SERVICE (Uvicorn + TCP HTTP)** — **PASS**
+2. **Full Automated District-Scope & Strict OpenAPI Route Sweep:**
+   - **Command:** `python -m pytest tests/test_digitwin.py -k "test_district_scope_isolation_all_endpoints or test_strict_mode_all_api_endpoints_enforced" -v`
+   - **Observed Output (`Exit Code: 0`):** `2 passed` (covers all `/assets`, `/simulation/*`, `/optimizer/*`, `/export/*`, and `/gis/*` routes for cross-district `403` + `RBAC_DENIED` logs, and `100%` of non-exempt OpenAPI routes for `401`).
+   - **Verification Mode & Status:** **LOCAL IN-PROCESS ASGI (`TestClient` + SQLite WAL)** — **PASS**
+   - **Independent Audit Note:** `GET /api/v1/simulation/scenarios` intentionally returns static global scenario template names (`default` preset list, which names seed IDs like `pwr-1`); no operational telemetry or district records are exposed there.
+
+---
+
+### D. Container Build, Port Exposure & Nginx TLS Verification
+| Sub-Check | Findings & Observed Output | Verification Mode | Status |
+| :--- | :--- | :--- | :---: |
+| **Docker build, Compose stack health, persistent volumes, container restart, HTTPS TLS handshake** | `docker` / `docker-compose` / `nginx` / `openssl` = `NOT_FOUND`; `wsl -l -v` = `Wsl/E_ACCESSDENIED` | Real Container Engine & TLS Proxy Required (**Unverified**) | **BLOCKED** |
+| **Static Manifest Audit: Database & Redis Port Exposure** | Inspected `docker-compose.yml`: `redis` has **no** host `ports` mapped (internal Docker network only); `postgis` binds `127.0.0.1:5432:5432` (loopback only). **AUDIT FINDING (`MEDIUM`):** `digitwin` service maps `"8000:8000"` on `0.0.0.0`, which exposes FastAPI directly alongside Nginx `:80/:443` unless tightened to `"127.0.0.1:8000:8000"` or internal `expose` when `pilot-proxy` is active; also `digitwin` lacks `depends_on` health wait on `postgis`/`redis` when `pilot-db` profile is enabled. | Static Configuration Inspection *(NOT runtime)* | **AUDIT FINDING LOGGED** |
+
+---
+
+### E. Backup & Recovery Verification
+| Sub-Check | Exact Command & Observed Output | Exit | Verification Mode | Status |
+| :--- | :--- | :---: | :--- | :---: |
+| **Live PostgreSQL `pg_dump` backup & fresh-DB restore** | `where.exe pg_dump psql` -> `NOT_FOUND` | N/A | Real PostgreSQL Database Required (**Unverified**) | **BLOCKED** |
+| **Live SQLite WAL backup + SHA-256 + restore CLI** | `python scripts/backup_db.py backup --db strict_src.db --out-dir baks` -> `.db (+ .sha256)`; `python scripts/backup_db.py restore --file ... --db restored.db`; SQLite check: `RESTORED_PARITY assets= 32 edges= 42 revoked= 1 audits= 3 schema= 001_postgis_schema integrity= ok` | `0` | **LIVE LOCAL FILE / CLI** | **PASS (SQLite Only)** |
+| **Automated corruption recovery & SHA-256 tamper check** | `pytest tests/test_digitwin.py -k test_sqlite_backup_and_restore_integrity -v` -> `1 passed` | `0` | **LIVE LOCAL SQLITE** | **PASS (SQLite Only)** |
+
+---
+
+### F. Full Regression Suite Execution (Post-Phase 1A Baseline `6a84fa1`)
+| Suite Command | Exit | Exact Observed Result | Verification Scope | Status |
+| :--- | :---: | :--- | :--- | :---: |
+| `python -m pytest tests/test_digitwin.py -v` | `0` | **`31 passed, 1 warning in 6.41s`** (`0` failed, `0` skipped) | Local Python, SQLite WAL, in-process ASGI, mocked Redis & Postgres spies | **PASS** |
+| `node.exe --check js/app.js` & `static/js/app.js` | `0` | `0` syntax errors (`NODE_ROOT_JS_EXIT=0`, `NODE_STATIC_JS_EXIT=0`) | Local JS parser | **PASS** |
+| `python .../qa_check.py` | `0` | `HTML event handlers: 38 Missing in JS: []`; `IDs referenced in JS: 96 Missing everywhere: []`; **17/17 GET routes HTTP `200`**; `ALL_CHECKS_PASSED` | In-process FastAPI + HTML/JS static contract | **PASS** |
+| `node.exe .../qa_js_engine.js` | `0` | Bhimavaram `22` (`3` disrupted); Palakollu `10` (`2` disrupted); Cyclone T+2h `17` actions (`6` teams, `4` strategies); `JS_ENGINE_QA_ALL_PASSED` | Local Node headless fallback engine | **PASS** |
+
+---
+
+## 3. Exact Linux Host Execution Prerequisites to Unblock A, B, D, E
+
+Because Phase 1B targets real PostgreSQL/PostGIS, Redis, Docker Compose, Nginx TLS, and multi-worker Linux Uvicorn, an external Linux VM (Ubuntu/Debian/RHEL + Docker Engine + Compose v2) is required to run:
+```bash
+git clone <repo> && git checkout feat/apsdma-pilot-readiness && git checkout 6a84fa1
+cp .env.example .env
+# Populate DIGITWIN_AUTH_MODE=strict, DIGITWIN_SECRET_KEY (>=32 chars), POSTGRES_PASSWORD,
+# DATABASE_URL=postgresql://digitwin_app:<pw>@postgis:5432/digitwin, REDIS_URL=redis://redis:6379/0
+# Generate staging TLS certs under ./deploy/certs/{fullchain.pem,privkey.pem} and set NGINX_CONF_FILE=nginx-tls.conf
+docker compose --profile pilot-db --profile pilot-proxy up --build -d
+docker compose exec digitwin pytest tests/test_digitwin.py -v
+curl -kfsSI https://localhost/api/health
+docker compose exec postgis psql -U $POSTGRES_USER -d $POSTGRES_DB -f /docker-entrypoint-initdb.d/001_postgis_schema.sql
+docker compose exec postgis psql -U $POSTGRES_USER -d $POSTGRES_DB -f /app/app/migrations/002_rollback.sql
+docker compose exec postgis pg_dump -U $POSTGRES_USER $POSTGRES_DB > /tmp/pilot_bak.sql
+```
+
+---
+
+## 4. Phase 1B Go/No-Go Decision
+
+**VERDICT: NO-GO FOR DECLARING PHASE 1B VERIFIED OR ADVANCING TO PHASE 2**
+
+1. **What Passed:** All application-level strict secrets, server-side `district_scope` isolation across endpoints, SQLite WAL backup/restore parity, and regression suites (`31/31` pytest, JS/DOM contracts, live single-process HTTP loopback) passed cleanly on Windows at `6a84fa1`.
+2. **What Remains Blocked / Unverified:** Real PostgreSQL/PostGIS (`A` & `E`), live multi-worker Redis failover (`B`), Docker Compose container health, OR-Tools CBC Linux execution, port-exposure tightening in `docker-compose.yml` (`8000:8000`), and Nginx TLS 1.3 verification (`D`) could **not** run in this Windows host without Docker, PostgreSQL, Redis, Nginx, or WSL access.
+3. **Recommended Action Before Phase 2:** Provision a Linux staging VM to run the exact Section 3 verification suite cleanly (plus tighten `docker-compose.yml` `digitwin` port binding to `127.0.0.1:8000:8000` when `proxy` is enabled), then record actual Linux outputs before starting Phase 2.
