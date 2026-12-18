@@ -1,0 +1,187 @@
+name: Phase 2 Scientific & Solver Linux Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/apsdma-phase2-scientific-validation
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase2-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  phase2-ubuntu-solver-and-postgis:
+    name: Ubuntu OR-Tools SCIP/CBC + PostGIS + Full Regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Phase 2 repository state
+        uses: actions/checkout@v4
+
+      - name: Provision ephemeral CI environment & staging TLS certs
+        run: |
+          set -euo pipefail
+          mkdir -p ci-artifacts deploy/certs deploy/certbot/.well-known/acme-challenge
+          python3 - <<'PY' > ci-secrets.env
+          import json, secrets, shlex
+          sec = secrets.token_urlsafe(48)
+          pg_pw = secrets.token_urlsafe(24)
+          adm_pw = "CiAdmin!" + secrets.token_hex(8)
+          op_pw = "CiBhm!" + secrets.token_hex(8)
+          users = [
+              {"username": "ci_admin", "password": adm_pw, "role": "system_admin", "district_scope": "all"},
+              {"username": "ci_bhm", "password": op_pw, "role": "district_operator", "district_scope": "bhimavaram"},
+          ]
+          print(f"CI_SECRET_KEY={sec}")
+          print(f"CI_PG_PASS={pg_pw}")
+          print(f"CI_ADMIN_PASS={adm_pw}")
+          print(f"CI_OP_PASS={op_pw}")
+          print(f"CI_USERS_JSON={shlex.quote(json.dumps(users, separators=(',', ':')))}")
+          PY
+          set -a
+          source ci-secrets.env
+          set +a
+          echo "::add-mask::$CI_SECRET_KEY"
+          echo "::add-mask::$CI_PG_PASS"
+          echo "::add-mask::$CI_ADMIN_PASS"
+          echo "::add-mask::$CI_OP_PASS"
+
+          cat <<EOF > .env
+          HOST=0.0.0.0
+          PORT=8000
+          UVICORN_WORKERS=2
+          DIGITWIN_AUTH_MODE=strict
+          DIGITWIN_SECRET_KEY=${CI_SECRET_KEY}
+          DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=true
+          REDIS_URL=redis://redis:6379/0
+          DIGITWIN_REQUIRE_REDIS=true
+          DIGITWIN_RATE_LIMIT_RPM=120
+          DIGITWIN_CORS_ORIGINS=https://localhost,https://127.0.0.1
+          POSTGRES_DB=digitwin
+          POSTGRES_USER=digitwin_app
+          POSTGRES_PASSWORD=${CI_PG_PASS}
+          DATABASE_URL=postgresql://digitwin_app:${CI_PG_PASS}@postgis:5432/digitwin
+          NGINX_CONF_FILE=nginx-tls.conf
+          DIGITWIN_BOOTSTRAP_USERS_JSON='${CI_USERS_JSON}'
+          EOF
+          chmod 600 .env
+
+          openssl req -x509 -nodes -newkey rsa:2048 -days 2 \
+            -keyout deploy/certs/privkey.pem \
+            -out deploy/certs/fullchain.pem \
+            -subj "/CN=localhost/O=DIGITWIN-PHASE2-CI" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+          echo "DIGITWIN-ACME-OK" > deploy/certbot/.well-known/acme-challenge/ci-probe.txt
+
+          {
+            echo "Commit SHA: ${{ github.sha }}"
+            echo "Ref: ${{ github.ref }}"
+            uname -a
+            docker --version
+            docker compose version
+            node --version
+          } | tee ci-artifacts/environment.txt
+
+      - name: Build Phase 2 container & boot Compose stack
+        run: |
+          set -euo pipefail
+          docker compose config -q
+          docker compose build --no-cache digitwin
+          docker compose up -d
+          READY="False"
+          for i in $(seq 1 30); do
+            READY=$(docker compose ps --format json | python3 -c 'import sys, json; raw=sys.stdin.read().strip(); rows=(json.loads(raw) if raw.startswith("[") else [json.loads(l) for l in raw.splitlines() if l.strip()]) if raw else []; print(all(r.get("Health")=="healthy" for r in rows) and len(rows)==4)')
+            if [ "$READY" = "True" ]; then
+              break
+            fi
+            sleep 2
+          done
+          docker compose ps | tee ci-artifacts/compose_ps.txt
+          if [ "$READY" != "True" ]; then
+            echo "ERROR: Compose stack did not reach healthy state"
+            docker compose logs --no-color --tail=150
+            exit 1
+          fi
+
+      - name: Verify OR-Tools SCIP & CBC solvers, closed-loop uplift, precedence, and live PostGIS parity
+        run: |
+          set -euo pipefail
+          set -a
+          source <(grep -E '^(POSTGRES_DB|POSTGRES_USER|POSTGRES_PASSWORD)=' .env)
+          set +a
+          docker compose exec -T \
+            -e DIGITWIN_REQUIRE_ORTOOLS=1 \
+            -e DIGITWIN_REQUIRE_POSTGIS=1 \
+            -e TEST_POSTGIS_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgis:5432/${POSTGRES_DB}" \
+            digitwin python3 scripts/verify_phase2_linux.py --require-postgis | tee ci-artifacts/phase2_solver_and_postgis_report.json
+
+      - name: Run complete automated pytest suite inside Linux container (strict OR-Tools + live PostGIS)
+        run: |
+          set -euo pipefail
+          set -a
+          source <(grep -E '^(POSTGRES_DB|POSTGRES_USER|POSTGRES_PASSWORD)=' .env)
+          set +a
+          # Prepare clean disposable PostGIS schema for live ST_Intersects / ST_Distance equivalence assertions inside pytest
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "CREATE DATABASE digitwin_p2_pytest;"
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d digitwin_p2_pytest -f /docker-entrypoint-initdb.d/001_postgis_schema.sql
+
+          docker compose exec -T \
+            -e DATABASE_URL=sqlite:////tmp/p2_pytest.db \
+            -e SQLITE_DB_PATH=/tmp/p2_pytest.db \
+            -e DIGITWIN_AUTH_MODE=demo \
+            -e REDIS_URL= \
+            -e DIGITWIN_REQUIRE_REDIS=false \
+            -e DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=false \
+            -e DIGITWIN_REQUIRE_ORTOOLS=1 \
+            -e DIGITWIN_REQUIRE_POSTGIS=1 \
+            -e TEST_POSTGIS_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgis:5432/digitwin_p2_pytest" \
+            digitwin pytest tests/test_digitwin.py -v | tee ci-artifacts/phase2_pytest_linux.txt
+
+          docker compose exec -T postgis psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE digitwin_p2_pytest;"
+
+      - name: Run Python/JavaScript simulation & optimizer parity tests with host Node.js
+        run: |
+          set -euo pipefail
+          python3 -m venv .ci-venv
+          .ci-venv/bin/pip install --no-cache-dir -r requirements.txt
+          DIGITWIN_REQUIRE_ORTOOLS=1 \
+          DIGITWIN_REQUIRE_POSTGIS=0 \
+          DATABASE_URL=sqlite:////tmp/p2_host_pytest.db \
+          SQLITE_DB_PATH=/tmp/p2_host_pytest.db \
+          DIGITWIN_AUTH_MODE=demo \
+          REDIS_URL= \
+          DIGITWIN_REQUIRE_REDIS=false \
+          .ci-venv/bin/pytest tests/test_digitwin.py -k "parity" -v | tee ci-artifacts/phase2_js_parity_linux.txt
+          rm -rf .ci-venv /tmp/p2_host_pytest.db
+
+      - name: Verify JavaScript syntax & live Phase 1B multi-worker / PostGIS / Nginx smoke check
+        run: |
+          set -euo pipefail
+          node --check js/app.js
+          node --check static/js/app.js
+          cmp -s js/app.js static/js/app.js
+          set -a; source ci-secrets.env; set +a
+          export CI_ADMIN_PASS CI_OP_PASS
+          python3 scripts/verify_live_stack.py --phase main --rpm-limit 120 | tee ci-artifacts/phase2_live_stack_check.txt
+
+      - name: Teardown Compose stack & scrub temporary secrets
+        if: always()
+        run: |
+          docker compose logs --no-color --tail=150 digitwin postgis redis proxy > ci-artifacts/phase2_compose_logs.txt || true
+          docker compose down -v || true
+          rm -f .env ci-secrets.env
+          rm -rf deploy/certs/* deploy/certbot/.well-known/acme-challenge/*
+          ! find ci-artifacts/ -type f \( -name "*.env" -o -name "*.pem" -o -name "*.key" -o -name "*.dump" \) | grep -q .
+
+      - name: Upload Phase 2 Linux validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2-linux-validation-logs
+          path: ci-artifacts/
+          retention-days: 14

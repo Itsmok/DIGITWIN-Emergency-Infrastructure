@@ -1554,6 +1554,8 @@ def test_m22_postgis_sql_contract_and_optional_live_equivalence():
     assert any("ST_Distance" in sql and "::geography" in sql for sql, _ in executed)
 
     pg_url = os.getenv("TEST_POSTGIS_URL") or (os.getenv("DATABASE_URL", "") if os.getenv("DATABASE_URL", "").startswith("postgresql") else "")
+    if os.getenv("DIGITWIN_REQUIRE_POSTGIS") == "1" and not pg_url:
+        pytest.fail("DIGITWIN_REQUIRE_POSTGIS=1 requires TEST_POSTGIS_URL or a postgresql:// DATABASE_URL")
     if pg_url:
         import psycopg
         from psycopg.rows import dict_row
@@ -1674,7 +1676,8 @@ def test_m23_infeasible_zero_repair_and_api_schema_compatibility():
 
 
 def test_m23_heuristic_honesty_and_solver_benchmark():
-    """M2.3: Heuristic never claims optimality; compares CBC/SCIP vs heuristic when OR-Tools native lib is permitted."""
+    """M2.3: Heuristic never claims optimality; fails loudly if OR-Tools is required and missing; benchmarks SCIP & CBC."""
+    import os
     from app.core.optimizer import ORTOOLS_AVAILABLE
     from app.core.spatial_hazard import resolve_spatial_hazard_exposure
 
@@ -1691,13 +1694,103 @@ def test_m23_heuristic_honesty_and_solver_benchmark():
     assert h_plan["is_mathematically_optimal"] is False
     assert "Suboptimal" in h_plan["solver_engine"]
 
-    if ORTOOLS_AVAILABLE:
-        mip_plan = opt.solve_recovery_plan(force_heuristic=False)
-        assert mip_plan["is_mathematically_optimal"] is True
-        assert mip_plan["optimization_status"] == "OPTIMAL"
+    if os.getenv("DIGITWIN_REQUIRE_ORTOOLS") == "1":
+        assert ORTOOLS_AVAILABLE is True, "DIGITWIN_REQUIRE_ORTOOLS=1 set, yet native OR-Tools failed to load"
+
+    if not ORTOOLS_AVAILABLE:
+        with pytest.raises(RuntimeError, match="OR-Tools MIP solver"):
+            opt.solve_recovery_plan(force_heuristic=False, require_mip=True)
+        return
+
+    heur_score = sum(a["restoration_score"] for a in h_plan["actions"] if a["is_feasible"])
+    for backend in ("SCIP", "CBC"):
+        mip_plan = opt.solve_recovery_plan(force_heuristic=False, preferred_solver=backend, require_mip=True)
+        assert mip_plan["is_mathematically_optimal"] is True, backend
+        assert mip_plan["optimization_status"] == "OPTIMAL", backend
+        assert f"({backend} Branch & Bound" in mip_plan["solver_engine"], mip_plan["solver_engine"]
         mip_score = sum(a["restoration_score"] for a in mip_plan["actions"] if a["is_feasible"])
-        heur_score = sum(a["restoration_score"] for a in h_plan["actions"] if a["is_feasible"])
-        assert mip_score >= heur_score - 1e-6
+        assert mip_score >= heur_score - 1e-6, (backend, mip_score, heur_score)
+
+
+def test_m23_scip_and_cbc_strict_mip_no_silent_fallback():
+    """M2.3: Proves strict MIP mode refuses silent fallback, and verifies SCIP/CBC agree across constraints on Linux."""
+    import os
+    from app.core.optimizer import ORTOOLS_AVAILABLE
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
+
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+    eng = CascadeSimulationEngine(bhm_a, bhm_e)
+    exp20 = resolve_spatial_hazard_exposure("cyclone", bhm_a, "bhimavaram", "cat4", 20.0)
+    sim20 = eng.run_simulation(exp20["shock_ids"], time_hour=0, hazard_exposure=exp20)
+    opt20 = RecoveryOptimizer(sim20["assets"], eng)
+
+    if not ORTOOLS_AVAILABLE:
+        if os.getenv("DIGITWIN_REQUIRE_ORTOOLS") == "1":
+            pytest.fail("DIGITWIN_REQUIRE_ORTOOLS=1 set, yet ORTOOLS_AVAILABLE is False")
+        with pytest.raises(RuntimeError):
+            opt20.solve_recovery_plan(preferred_solver="SCIP", require_mip=True)
+        with pytest.raises(RuntimeError):
+            opt20.solve_recovery_plan(preferred_solver="CBC", require_mip=True)
+        return
+
+    res_tight = {"teams": 2, "techs": 6, "vehicles": 4, "heavy": 2, "pumps": 2, "generators": 2, "max_shift_hours": 12}
+    scip_plan = opt20.solve_recovery_plan(resources=res_tight, preferred_solver="SCIP", require_mip=True)
+    cbc_plan = opt20.solve_recovery_plan(resources=res_tight, preferred_solver="CBC", require_mip=True)
+    heur_plan = opt20.solve_recovery_plan(resources=res_tight, force_heuristic=True)
+
+    scip_obj = sum(a["restoration_score"] for a in scip_plan["actions"] if a["is_feasible"])
+    cbc_obj = sum(a["restoration_score"] for a in cbc_plan["actions"] if a["is_feasible"])
+    heur_obj = sum(a["restoration_score"] for a in heur_plan["actions"] if a["is_feasible"])
+    assert abs(scip_obj - cbc_obj) <= 1e-6
+    assert scip_obj >= heur_obj - 1e-6
+
+    # Precedence & infeasible edge cases under strict MIP
+    inf_plan = opt20.solve_recovery_plan(resources={**res_tight, "max_shift_hours": 1}, preferred_solver="CBC", require_mip=True)
+    assert inf_plan["optimization_status"] == "INFEASIBLE_UNDER_CONSTRAINTS"
+    assert inf_plan["is_mathematically_optimal"] is False
+
+    nom_eng = CascadeSimulationEngine(bhm_a, bhm_e)
+    nom_sim = nom_eng.run_simulation([], time_hour=0)
+    nom_plan = RecoveryOptimizer(nom_sim["assets"], nom_eng).solve_recovery_plan(preferred_solver="SCIP", require_mip=True)
+    assert nom_plan["optimization_status"] == "NOMINAL_NO_REPAIRS_NEEDED"
+    assert nom_plan["net_resilience_gain_pct"] == 0.0
+
+    # Synthetic knapsack superiority: MIP (SCIP & CBC) finds 120.0 > greedy 75.0 under teams=2
+    syn_assets = [
+        {"id": "M_TRAP", "name": "General Hospital", "sector": "MED", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 0, "repair_time_hrs": 4, "repair_cost": 40},
+        {"id": "T_A", "name": "Relay Alpha", "sector": "TEL", "lat": 16.51, "lng": 81.51, "region": "syn", "criticality": 4, "backup_cap_hours": 0, "repair_time_hrs": 4, "repair_cost": 20},
+        {"id": "T_B", "name": "Relay Beta", "sector": "TEL", "lat": 16.52, "lng": 81.52, "region": "syn", "criticality": 4, "backup_cap_hours": 0, "repair_time_hrs": 4, "repair_cost": 20},
+    ]
+    syn_eng = CascadeSimulationEngine(syn_assets, [])
+    syn_sim = syn_eng.run_simulation(["M_TRAP", "T_A", "T_B"], time_hour=0)
+    syn_opt = RecoveryOptimizer(syn_sim["assets"], syn_eng, simulation_context=syn_eng.last_run_params)
+    syn_res = {"teams": 2, "techs": 10, "vehicles": 10, "heavy": 10, "pumps": 10, "generators": 10, "max_shift_hours": 24}
+    syn_h = syn_opt.solve_recovery_plan(resources=syn_res, strategy="bottleneck_cascade", force_heuristic=True)
+    syn_s = syn_opt.solve_recovery_plan(resources=syn_res, strategy="bottleneck_cascade", preferred_solver="SCIP", require_mip=True)
+    syn_c = syn_opt.solve_recovery_plan(resources=syn_res, strategy="bottleneck_cascade", preferred_solver="CBC", require_mip=True)
+    assert [a["asset_id"] for a in syn_h["actions"] if a["is_feasible"]] == ["M_TRAP"]
+    assert sorted(a["asset_id"] for a in syn_s["actions"] if a["is_feasible"]) == ["T_A", "T_B"]
+    assert sorted(a["asset_id"] for a in syn_c["actions"] if a["is_feasible"]) == ["T_A", "T_B"]
+
+
+def test_phase2_linux_validation_workflow_contract():
+    """Phase 2 CI contract: ensures Phase 2 Ubuntu validation workflow is isolated from Phase 1B and enforces live SCIP/CBC + PostGIS."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    p1_wf = open(os.path.join(root, ".github", "workflows", "phase1b-linux-integration.yml"), encoding="utf-8").read()
+    p2_wf = open(os.path.join(root, ".github", "workflows", "phase2-linux-validation.yml"), encoding="utf-8").read()
+    p2_script = open(os.path.join(root, "scripts", "verify_phase2_linux.py"), encoding="utf-8").read()
+
+    # Phase 1B trigger remains bound strictly to feat/apsdma-pilot-readiness
+    assert "feat/apsdma-pilot-readiness" in p1_wf and "feat/apsdma-phase2-scientific-validation" not in p1_wf
+    # Phase 2 trigger targets feat/apsdma-phase2-scientific-validation cleanly without modifying main or apsdma-readiness
+    assert "feat/apsdma-phase2-scientific-validation" in p2_wf
+    assert "DIGITWIN_REQUIRE_ORTOOLS=1" in p2_wf
+    assert "DIGITWIN_REQUIRE_POSTGIS=1" in p2_wf
+    assert "verify_phase2_linux.py --require-postgis" in p2_wf
+    assert "phase2-linux-validation-logs" in p2_wf
+    assert "CreateSolver(backend)" in p2_script and '"SCIP"' in p2_script and '"CBC"' in p2_script
 
 
 def test_m23_python_javascript_optimizer_parity():

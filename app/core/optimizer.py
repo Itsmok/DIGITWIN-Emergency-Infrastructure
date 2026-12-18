@@ -17,6 +17,7 @@ Scientific Honesty Notice:
 """
 
 import logging
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("digitwin.optimizer")
@@ -420,6 +421,8 @@ class RecoveryOptimizer:
         resources: Dict[str, int],
         strategy: str,
         force_heuristic: bool = False,
+        preferred_solver: Optional[str] = None,
+        require_mip: bool = False,
     ) -> Dict[str, Any]:
         """Runs OR-Tools MIP (with precedence shift constraints) or heuristic allocation and evaluates closed-loop uplift."""
         scored_items = self._score_candidates(candidates, strategy)
@@ -427,15 +430,35 @@ class RecoveryOptimizer:
         avail = {k: max(0, int(resources.get(k, 0))) for k in RESOURCE_KEYS}
         id_to_index = {item["asset_id"]: idx for idx, item in enumerate(scored_items)}
 
+        env_require_mip = os.getenv("DIGITWIN_REQUIRE_ORTOOLS") == "1"
+        strict_mip = bool(require_mip or env_require_mip)
+
         solver_used = "DigiTwin Greedy Heuristic Knapsack (Suboptimal / Non-Optimal Fallback)"
+        solver_backend = "heuristic"
+        solver_version = None
         is_optimal = False
         opt_status = "HEURISTIC_ALLOCATED"
         feasible_indices = set()
         solved_by_ortools = False
 
         if not force_heuristic and ORTOOLS_AVAILABLE and pywraplp is not None and scored_items:
-            solver = pywraplp.Solver.CreateSolver("SCIP") or pywraplp.Solver.CreateSolver("CBC")
-            if solver:
+            if preferred_solver:
+                req_backend = preferred_solver.strip().upper()
+                solver = pywraplp.Solver.CreateSolver(req_backend)
+                chosen_backend = req_backend if solver else None
+            else:
+                solver = pywraplp.Solver.CreateSolver("SCIP")
+                if solver:
+                    chosen_backend = "SCIP"
+                else:
+                    solver = pywraplp.Solver.CreateSolver("CBC")
+                    chosen_backend = "CBC" if solver else None
+
+            if solver and chosen_backend:
+                try:
+                    solver_version = solver.SolverVersion()
+                except Exception:
+                    solver_version = None
                 n = len(scored_items)
                 x = [solver.BoolVar(f"x_{i}") for i in range(n)]
                 start_hr = [solver.NumVar(0.0, float(max_shift_hours), f"s_{i}") for i in range(n)]
@@ -470,16 +493,23 @@ class RecoveryOptimizer:
                 status = solver.Solve()
                 if status in (pywraplp.Solver.OPTIMAL, pywraplp.Solver.FEASIBLE):
                     solved_by_ortools = True
+                    solver_backend = chosen_backend
                     is_optimal = status == pywraplp.Solver.OPTIMAL
                     opt_status = "OPTIMAL" if is_optimal else "FEASIBLE_APPROXIMATE"
                     solver_used = (
-                        "Google OR-Tools MIP Solver (SCIP/CBC Branch & Bound — Optimal)"
+                        f"Google OR-Tools MIP Solver ({chosen_backend} Branch & Bound — Optimal)"
                         if is_optimal
-                        else "Google OR-Tools MIP Solver (Time-Bounded Feasible)"
+                        else f"Google OR-Tools MIP Solver ({chosen_backend} Time-Bounded Feasible)"
                     )
                     for i in range(n):
                         if x[i].solution_value() > 0.5:
                             feasible_indices.add(i)
+
+        if strict_mip and not force_heuristic and scored_items and not solved_by_ortools:
+            raise RuntimeError(
+                f"OR-Tools MIP solver required (preferred_solver={preferred_solver or 'SCIP/CBC'}), "
+                f"but native solver execution failed (ORTOOLS_AVAILABLE={ORTOOLS_AVAILABLE}); silent heuristic fallback blocked."
+            )
 
         allocated = {k: 0 for k in avail}
 
@@ -617,6 +647,8 @@ class RecoveryOptimizer:
             "allocated": allocated,
             "remaining": remaining,
             "solver_used": solver_used,
+            "solver_backend": solver_backend,
+            "solver_version": solver_version,
             "is_mathematically_optimal": is_optimal,
             "optimization_status": opt_status,
             "infeasibility_reasons": infeasibility_reasons if opt_status == "INFEASIBLE_UNDER_CONSTRAINTS" else [],
@@ -629,6 +661,8 @@ class RecoveryOptimizer:
         resources: Optional[Dict[str, int]] = None,
         strategy: str = "bottleneck_cascade",
         force_heuristic: bool = False,
+        preferred_solver: Optional[str] = None,
+        require_mip: bool = False,
     ) -> Dict[str, Any]:
         """Solves the multi-resource recovery prioritization plan and compares all 4 strategies via closed-loop simulation."""
         if strategy not in VALID_STRATEGIES:
@@ -644,13 +678,21 @@ class RecoveryOptimizer:
                 "max_shift_hours": 24,
             }
 
+        strict_mip = bool(require_mip or os.getenv("DIGITWIN_REQUIRE_ORTOOLS") == "1")
+        if strict_mip and not force_heuristic and not ORTOOLS_AVAILABLE:
+            raise RuntimeError(
+                "OR-Tools MIP solver is required in strict mode (DIGITWIN_REQUIRE_ORTOOLS=1 / require_mip=True), "
+                "but ORTOOLS_AVAILABLE is False."
+            )
+
         candidates = [a for a in self.assets if a.get("status") in ("disrupted", "at_risk", "degraded")]
         avail_clean = {k: max(0, int(resources.get(k, 0))) for k in RESOURCE_KEYS}
         base_res = compute_network_resilience_pct(self.assets)
 
         if not candidates:
+            active_backend = preferred_solver.strip().upper() if preferred_solver else "SCIP/CBC"
             engine_label = (
-                "Google OR-Tools MIP Solver (SCIP/CBC Branch & Bound — Optimal)"
+                f"Google OR-Tools MIP Solver ({active_backend} Branch & Bound — Optimal)"
                 if (not force_heuristic and ORTOOLS_AVAILABLE)
                 else "DigiTwin Greedy Heuristic Knapsack (Suboptimal / Non-Optimal Fallback)"
             )
@@ -674,10 +716,23 @@ class RecoveryOptimizer:
                 "allocated_resources": {k: 0 for k in avail_clean},
                 "remaining_resources": avail_clean,
                 "actions": [],
-                "strategy_comparisons": self._compute_strategy_comparisons(candidates, resources, force_heuristic=force_heuristic),
+                "strategy_comparisons": self._compute_strategy_comparisons(
+                    candidates,
+                    resources,
+                    force_heuristic=force_heuristic,
+                    preferred_solver=preferred_solver,
+                    require_mip=strict_mip,
+                ),
             }
 
-        primary = self.allocate_for_strategy(candidates, resources, strategy, force_heuristic=force_heuristic)
+        primary = self.allocate_for_strategy(
+            candidates,
+            resources,
+            strategy,
+            force_heuristic=force_heuristic,
+            preferred_solver=preferred_solver,
+            require_mip=strict_mip,
+        )
         scored_items = primary["items"]
         feasible_items = [item for item in scored_items if item["is_feasible"]]
         feasible_count = len(feasible_items)
@@ -685,7 +740,13 @@ class RecoveryOptimizer:
         tot_cost = sum(item["repair_cost"] for item in feasible_items)
         uplift = primary["uplift"]
 
-        strategy_comparisons = self._compute_strategy_comparisons(candidates, resources, force_heuristic=force_heuristic)
+        strategy_comparisons = self._compute_strategy_comparisons(
+            candidates,
+            resources,
+            force_heuristic=force_heuristic,
+            preferred_solver=preferred_solver,
+            require_mip=strict_mip,
+        )
 
         clean_actions = []
         for item in scored_items:
@@ -720,6 +781,8 @@ class RecoveryOptimizer:
         candidates: List[Dict[str, Any]],
         resources: Dict[str, int],
         force_heuristic: bool = False,
+        preferred_solver: Optional[str] = None,
+        require_mip: bool = False,
     ) -> List[Dict[str, Any]]:
         """Evaluates all 4 strategies with full closed-loop post-repair simulation uplift."""
         base_res = compute_network_resilience_pct(self.assets)
@@ -744,7 +807,14 @@ class RecoveryOptimizer:
                 })
                 continue
 
-            out = self.allocate_for_strategy(candidates, resources, strat_key, force_heuristic=force_heuristic)
+            out = self.allocate_for_strategy(
+                candidates,
+                resources,
+                strat_key,
+                force_heuristic=force_heuristic,
+                preferred_solver=preferred_solver,
+                require_mip=require_mip,
+            )
             feasible = [i for i in out["items"] if i["is_feasible"]]
             uplift = out["uplift"]
             est_hrs = out["makespan_hours"]
