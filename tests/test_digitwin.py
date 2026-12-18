@@ -1793,8 +1793,10 @@ def test_phase2_linux_validation_workflow_contract():
     assert "DIGITWIN_REQUIRE_ORTOOLS=1" in p2_wf
     assert "DIGITWIN_REQUIRE_POSTGIS=1" in p2_wf
     assert "verify_phase2_linux.py --require-postgis" in p2_wf
+    assert "/api/v1/simulation/sensitivity" in p2_wf
     assert "phase2-linux-validation-logs" in p2_wf
-    assert "CreateSolver(backend)" in p2_script and '"SCIP"' in p2_script and '"CBC"' in p2_script
+    assert 'CreateSolver(backend)' in p2_script and '"SCIP"' in p2_script and '"CBC"' in p2_script
+    assert "verify_sensitivity_m24" in p2_script
 
 
 def test_m23_python_javascript_optimizer_parity():

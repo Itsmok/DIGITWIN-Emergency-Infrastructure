@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 from app.core.graph_engine import CascadeSimulationEngine
 from app.core.optimizer import ORTOOLS_AVAILABLE, RecoveryOptimizer, pywraplp
+from app.core.sensitivity import PARAMETER_UNCERTAINTY_REGISTER, run_bounded_sensitivity_analysis
 from app.core.spatial_hazard import (
     DEFAULT_CYCLONE_PARAMS,
     DEFAULT_FLOOD_ZONES,
@@ -275,6 +276,78 @@ def verify_postgis_phase2(require_postgis: bool) -> dict:
         raw.close()
 
 
+def verify_sensitivity_m24() -> dict:
+    """M2.4: Executes bounded sensitivity sweeps end-to-end under live SCIP and CBC MIP solvers."""
+    bhm_a, bhm_e = _region_graph("bhimavaram")
+
+    # 1. Zero-uncertainty identity under live SCIP and CBC
+    for backend in ("SCIP", "CBC"):
+        zero_out = run_bounded_sensitivity_analysis(
+            bhm_a,
+            bhm_e,
+            scenario_id="flood",
+            region="bhimavaram",
+            time_hour=4,
+            lower_pct=0.0,
+            upper_pct=0.0,
+            steps_per_parameter=2,
+            preferred_solver=backend,
+        )
+        env = zero_out["envelope"]
+        assert env["min_resilience_pct"] == env["baseline_resilience_pct"] == env["max_resilience_pct"], (backend, env)
+        assert env["resilience_span_pct"] == 0.0
+        assert env["min_makespan_hrs"] == env["baseline_makespan_hrs"] == env["max_makespan_hrs"]
+
+    # 2. Full ±20% OAT sweeps under both SCIP and CBC -> identical resilience & makespan envelopes
+    scip_cyc = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="cyclone", region="bhimavaram", time_hour=6, surge_radius_km=12.0,
+        lower_pct=-20.0, upper_pct=20.0, preferred_solver="SCIP",
+    )
+    cbc_cyc = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="cyclone", region="bhimavaram", time_hour=6, surge_radius_km=12.0,
+        lower_pct=-20.0, upper_pct=20.0, preferred_solver="CBC",
+    )
+    assert scip_cyc["envelope"] == cbc_cyc["envelope"], f"SCIP vs CBC sensitivity envelope mismatch: {scip_cyc['envelope']} vs {cbc_cyc['envelope']}"
+
+    # 3. Deterministic seeded joint exploration under live SCIP + constrained infeasibility under CBC
+    seed1 = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="flood", region="bhimavaram", time_hour=4,
+        lower_pct=-20.0, upper_pct=20.0, ensemble_samples=6, random_seed=42, preferred_solver="SCIP",
+    )
+    seed2 = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="flood", region="bhimavaram", time_hour=4,
+        lower_pct=-20.0, upper_pct=20.0, ensemble_samples=6, random_seed=42, preferred_solver="SCIP",
+    )
+    assert seed1["envelope"] == seed2["envelope"]
+    assert seed1["parameter_impacts"] == seed2["parameter_impacts"]
+    assert seed1["total_scenarios_evaluated"] == 25
+
+    tight_res = {"teams": 1, "techs": 3, "vehicles": 2, "heavy": 1, "pumps": 1, "generators": 1, "max_shift_hours": 10}
+    infeas = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="flood", region="bhimavaram", resources=tight_res,
+        selected_parameters=["repair_resources", "repair_duration"], lower_pct=-60.0, upper_pct=20.0, preferred_solver="CBC",
+    )
+    assert infeas["envelope"]["infeasible_scenarios_count"] >= 1
+    assert len(infeas["recommendation_robustness"]["always_critical_assets"]) >= 1
+
+    return {
+        "register_count": len(PARAMETER_UNCERTAINTY_REGISTER),
+        "cyclone_cat4_12km_T6h_scip_cbc_envelope": scip_cyc["envelope"],
+        "cyclone_top3_drivers": [
+            {
+                "rank": p["impact_rank"],
+                "parameter": p["parameter"],
+                "swing_pts": p["absolute_resilience_swing_pct"],
+            }
+            for p in scip_cyc["parameter_impacts"][:3]
+        ],
+        "flood_T4h_seeded25_envelope": seed1["envelope"],
+        "flood_T4h_seeded25_ms": seed1["compute_time_ms"],
+        "tight_resources_infeasible_count": infeas["envelope"]["infeasible_scenarios_count"],
+        "scip_cbc_envelope_parity": True,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="DIGITWIN Phase 2 Linux Scientific & Solver Verifier")
     parser.add_argument("--require-postgis", action="store_true", help="Fail if live PostGIS URL is absent")
@@ -283,6 +356,7 @@ def main() -> int:
     report = {
         "env_and_solvers": verify_solvers(),
         "optimizer_benchmarks": verify_optimizer_scenarios(),
+        "sensitivity_m24_mip": verify_sensitivity_m24(),
         "postgis_spatial": verify_postgis_phase2(args.require_postgis),
     }
     print(json.dumps(report, indent=2))

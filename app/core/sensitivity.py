@@ -122,7 +122,7 @@ PARAMETER_UNCERTAINTY_REGISTER: Dict[str, Dict[str, Any]] = {
         "default_lower_pct": -20.0,
         "default_upper_pct": 20.0,
         "data_owner": "District Emergency Operations Centre (DEOC) dispatch roster",
-        "model_effect": "Scales available teams, technicians, vehicles, heavy gear, pumps & generators.",
+        "model_effect": "Scales available teams, technicians, vehicles, heavy gear, pumps & generators (uses caller DEOC roster when provided; default [6,12,8,3,4,4] is synthetic).",
     },
     "repair_cost": {
         "parameter": "repair_cost",

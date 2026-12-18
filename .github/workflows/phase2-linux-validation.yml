@@ -160,14 +160,58 @@ jobs:
           .ci-venv/bin/pytest tests/test_digitwin.py -k "parity" -v | tee ci-artifacts/phase2_js_parity_linux.txt
           rm -rf .ci-venv /tmp/p2_host_pytest.db
 
-      - name: Verify JavaScript syntax & live Phase 1B multi-worker / PostGIS / Nginx smoke check
+      - name: Verify JavaScript syntax, M2.4 live HTTPS API + RBAC, & live Phase 1B multi-worker / PostGIS / Nginx smoke check
         run: |
           set -euo pipefail
           node --check js/app.js
           node --check static/js/app.js
           cmp -s js/app.js static/js/app.js
+          cmp -s index.html static/index.html
           set -a; source ci-secrets.env; set +a
           export CI_ADMIN_PASS CI_OP_PASS
+          python3 - <<'PY' | tee ci-artifacts/phase2_m24_live_https.txt
+          import json, os, ssl, urllib.error, urllib.request
+          ctx = ssl._create_unverified_context()
+          def call(path, method="GET", body=None, token=None):
+              headers = {"Content-Type": "application/json"}
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(f"https://127.0.0.1{path}", data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, context=ctx, timeout=20) as r:
+                      return r.status, json.loads(r.read().decode())
+              except urllib.error.HTTPError as e:
+                  return e.code, json.loads(e.read().decode() or "{}")
+
+          # 1. Anonymous strict rejection (401)
+          st_anon, _ = call("/api/v1/simulation/sensitivity", method="POST", body={"scenario_id": "flood", "region": "bhimavaram"})
+          assert st_anon == 401, f"Expected 401 anonymous sensitivity, got {st_anon}"
+
+          # 2. Authenticate operator (bhimavaram) and admin
+          _, op_login = call("/api/v1/auth/login", method="POST", body={"username": "ci_bhm", "password": os.environ["CI_OP_PASS"]})
+          _, adm_login = call("/api/v1/auth/login", method="POST", body={"username": "ci_admin", "password": os.environ["CI_ADMIN_PASS"]})
+          op_tok, adm_tok = op_login["access_token"], adm_login["access_token"]
+
+          st_reg, reg_body = call("/api/v1/simulation/uncertainty-register", token=op_tok)
+          assert st_reg == 200 and len(reg_body["parameters"]) == 12, (st_reg, reg_body)
+
+          # 3. Cross-district denial (403) + invalid bounds rejection (422) + valid Bhimavaram sensitivity (200)
+          st_403, _ = call("/api/v1/simulation/sensitivity", method="POST", body={"scenario_id": "flood", "region": "palakollu"}, token=op_tok)
+          assert st_403 == 403, f"Expected 403 cross-district denial, got {st_403}"
+
+          st_422, _ = call("/api/v1/simulation/sensitivity", method="POST", body={"scenario_id": "flood", "region": "bhimavaram", "lower_pct": 10.0}, token=op_tok)
+          assert st_422 == 422, f"Expected 422 invalid bound, got {st_422}"
+
+          st_200, sens = call("/api/v1/simulation/sensitivity", method="POST", body={"scenario_id": "cyclone", "region": "bhimavaram", "time_hour": 6, "lower_pct": -20.0, "upper_pct": 20.0, "ensemble_samples": 4, "random_seed": 42}, token=op_tok)
+          assert st_200 == 200 and sens["total_scenarios_evaluated"] == 23, (st_200, sens.get("total_scenarios_evaluated"))
+
+          # 4. Audit log verification via admin token
+          st_aud, aud_body = call("/api/v1/audit/logs?limit=20", token=adm_tok)
+          rows = aud_body if isinstance(aud_body, list) else aud_body.get("logs", [])
+          assert st_aud == 200 and any(row.get("action") == "SENSITIVITY_ANALYSIS" for row in rows), (st_aud, aud_body)
+          print("Live Nginx HTTPS M2.4 strict auth, 403 isolation, 422 bounds, 23-run seeded SCIP/CBC sweep & audit PASSED")
+          PY
           python3 scripts/verify_live_stack.py --phase main --rpm-limit 120 | tee ci-artifacts/phase2_live_stack_check.txt
 
       - name: Teardown Compose stack & scrub temporary secrets
