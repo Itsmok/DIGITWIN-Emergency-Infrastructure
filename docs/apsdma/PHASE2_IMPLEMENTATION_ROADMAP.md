@@ -10,7 +10,7 @@
 | Milestone | Title | Fixes Audit Findings | Testable with Synthetic Data Today? | Depends On | Est. Effort |
 | :--- | :--- | :--- | :---: | :--- | :---: |
 | **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2 (cross-sector OR flaw), S2.3 (multi-factor degradation), S3.1 (edge `weight` responsiveness), S7.2 (cyclic determinism & `simulation_logs.region` fix) | **COMPLETED & VERIFIED LOCALLY** (`40 passed` pytest incl. 62-matrix Python/JS parity) | Approval | 3–4 dev days |
-| **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2 (hardcoded IDs vs Leaflet overlays), S5.2 (vertex-mean centroids & polygon intersection) | **Yes** (synthetic hazard polygons + Shapely/pure-Python + PostGIS `ST_Intersects`) | M2.1 | 4–5 dev days |
+| **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2 (hardcoded IDs vs Leaflet overlays), S5.2 (vertex-mean centroids & polygon intersection) | **COMPLETED & VERIFIED LOCALLY** (`45 passed` pytest incl. `70`-matrix JS parity; live Linux PostGIS SQL run pending CI push) | M2.1 | 4–5 dev days |
 | **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2 (`+16.2%` vs `+33.2%` true uplift mismatch), S4.3 (bridge-before-facility makespan delay) | **Yes** (synthetic networks + Linux OR-Tools CBC CI check) | M2.1 | 3–4 dev days |
 | **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **Yes** (deterministic perturbation sweeps across `T+0h..T+24h`) | M2.1, M2.3 | 2–3 dev days |
 | **M2.5** | **GIS-to-Twin Workspace Activation & Pre-Validation Historical Replay CLI** | S5.2 (imported GIS layers isolated from twin), S6.2 (empirical validation readiness) | **Partially** (replay CLI testable on synthetic JSON; empirical calibration **blocked on district data**) | M2.2, External Data | 3–4 dev days |
@@ -34,8 +34,9 @@
 - **Targeted Code Changes (`app/core/gis_ingestion.py`, `app/core/graph_engine.py`, `app/routers/simulation.py`, `js/app.js`):**
   1. Derive canonical flood inundation polygons and cyclone wind/surge swaths shared across backend and `js/app.js` `updateHazardOverlay()`—eliminating visual-vs-model drift (`S1.2`). Add polygon point-in-polygon + geodesic radius intersection (Python engine + optional PostGIS `ST_Intersects` query against `imported_features`) paired with explicit hazard fragility curves (`flood_depth_m >= threshold`, `wind_kmph >= threshold`). Preserve `[DEMO]` scenario shock compatibility via explicit scenario metadata or matched spatial zones so existing demonstrations remain coherent.
   2. Enforce valid GeoJSON ring closure, non-self-intersection (`ST_IsValid` on PostGIS + lightweight planar check in pure Python for SQLite mode), and representative interior point (`ST_PointOnSurface` / bounding-box-constrained interior point) in `_centroid_from_geometry()`.
-- **Verification Criteria (Synthetic):**
-  - Upload a synthetic `Polygon` overlapping 3 of 10 Palakollu assets -> simulation dynamically flags **only** those 3 assets inside the polygon; invalid self-intersecting bowtie polygon returns HTTP `422`.
+- **Verification Criteria (Synthetic) — EXECUTED & PASSED (Local + Parity):**
+  - `pytest -v` -> **45 passed** (`test_m22_polygon_boundary_interior_exterior_holes_and_overlap`, `test_m22_polygon_validation_self_intersection_rings_and_crs`, `test_m22_concave_polygon_point_on_surface_inside`, `test_m22_exposure_only_vs_custom_geojson_and_cyclone_radii`, `test_m22_postgis_sql_contract_and_optional_live_equivalence`, plus `70`-matrix Python/JS exposure+cascade parity).
+  - Live PostgreSQL/PostGIS `ST_Intersects` / `ST_Distance::geography` equivalence assertion is wired via `TEST_POSTGIS_URL`/`DATABASE_URL` and awaits execution on a live PostGIS host (Windows lacks local Postgres/Docker).
 
 ### Milestone M2.3 — Closed-Loop Recovery Uplift & Precedence-Aware Makespan
 - **Targeted Code Changes (`app/core/optimizer.py`, `app/schemas.py`):**

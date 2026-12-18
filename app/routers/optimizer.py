@@ -13,9 +13,9 @@ from app.core.security import (
     parse_allowed_scopes,
     resolve_principal,
 )
-from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
+from app.database import db_evaluate_spatial_hazard, db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
 from app.schemas import OptimizationResponse
-from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
+from app.core.graph_engine import CascadeSimulationEngine
 from app.core.optimizer import RecoveryOptimizer, VALID_STRATEGIES
 
 router = APIRouter(prefix="/optimizer", tags=["Optimizer"])
@@ -31,20 +31,22 @@ def _build_optimizer_for_query(
     repaired_ids: Optional[str],
 ) -> RecoveryOptimizer:
     scenario = db_get_scenario(scenario_id)
-    default_disruptions = list(scenario["initial_disruptions"]) if scenario else []
-    disruptions = resolve_scenario_disruptions(
+    target_region = region.lower() if region and region.lower() != "all" else None
+    assets_raw = db_get_all_assets(region=target_region)
+    hazard_exposure = db_evaluate_spatial_hazard(
         scenario_id=scenario_id,
+        assets=assets_raw,
         region=region,
-        default_disruptions=default_disruptions,
         cyclone_severity=cyclone_severity,
         surge_radius_km=surge_radius_km,
     )
+    disruptions = list(hazard_exposure["shock_ids"])
+    if scenario_id not in ("flood", "cyclone", "grid_trip", "normal") and scenario:
+        disruptions = list(scenario["initial_disruptions"])
 
     manual_fault_list = [f.strip() for f in fault_ids.split(",") if f.strip()] if fault_ids else []
     rep_list = [r.strip() for r in repaired_ids.split(",") if r.strip()] if repaired_ids else []
 
-    target_region = region.lower() if region and region.lower() != "all" else None
-    assets_raw = db_get_all_assets(region=target_region)
     edges_raw = db_get_all_edges()
 
     asset_ids_in_scope = {a["id"] for a in assets_raw}
@@ -60,6 +62,7 @@ def _build_optimizer_for_query(
         time_hour=time_hour,
         manual_fault_ids=manual_fault_list,
         repaired_ids=rep_list,
+        hazard_exposure=hazard_exposure,
     )
     return RecoveryOptimizer(sim_result["assets"], engine)
 

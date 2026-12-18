@@ -755,6 +755,16 @@ def db_save_gis_dataset(
             if conn.is_pg:
                 has_geojson_coords = isinstance(raw_geom, dict) and bool(raw_geom.get("type")) and bool(raw_geom.get("coordinates"))
                 if has_geojson_coords:
+                    validity_row = conn.execute(
+                        "SELECT ST_IsValid(ST_SetSRID(ST_GeomFromGeoJSON(?), 4326)) AS valid, "
+                        "ST_Y(ST_PointOnSurface(ST_SetSRID(ST_GeomFromGeoJSON(?), 4326))) AS pos_lat, "
+                        "ST_X(ST_PointOnSurface(ST_SetSRID(ST_GeomFromGeoJSON(?), 4326))) AS pos_lng",
+                        (geom_json, geom_json, geom_json),
+                    ).fetchone()
+                    if not validity_row or not validity_row.get("valid"):
+                        raise ValueError(f"PostGIS ST_IsValid rejected geometry for feature '{feat['feature_id']}'.")
+                    rep_lat = round(float(validity_row["pos_lat"]), 6)
+                    rep_lng = round(float(validity_row["pos_lng"]), 6)
                     conn.execute(
                         """
                         INSERT INTO imported_features
@@ -766,7 +776,7 @@ def db_save_gis_dataset(
                         (
                             dataset_id, feat["feature_id"], feat["name"], feat["layer_type"], feat["sector"],
                             feat.get("district", ""), feat.get("mandal", ""), feat.get("geometry_type", "Point"),
-                            float(feat["lat"]), float(feat["lng"]), geom_json,
+                            rep_lat, rep_lng, geom_json,
                             geom_json, props_json, int(feat.get("criticality", 3)),
                         ),
                     )
@@ -937,5 +947,51 @@ def db_is_token_revoked(jti: str) -> bool:
     try:
         row = conn.execute("SELECT 1 AS hit FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
         return row is not None
+    finally:
+        conn.close()
+
+
+def db_evaluate_spatial_hazard(
+    scenario_id: str,
+    assets: List[Dict[str, Any]],
+    region: Optional[str] = "bhimavaram",
+    cyclone_severity: Optional[str] = "cat4",
+    surge_radius_km: Optional[float] = 12.0,
+    hazard_geojson: Optional[Dict[str, Any]] = None,
+    cyclone_center_lat: Optional[float] = None,
+    cyclone_center_lng: Optional[float] = None,
+    exposure_only: bool = False,
+) -> Dict[str, Any]:
+    """Evaluates spatial hazard exposure via PostGIS SQL when active, else pure-Python WGS84 engine."""
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
+
+    if not is_postgres_backend():
+        return resolve_spatial_hazard_exposure(
+            scenario_id=scenario_id,
+            assets=assets,
+            region=region,
+            cyclone_severity=cyclone_severity,
+            surge_radius_km=surge_radius_km,
+            hazard_geojson=hazard_geojson,
+            cyclone_center_lat=cyclone_center_lat,
+            cyclone_center_lng=cyclone_center_lng,
+            exposure_only=exposure_only,
+            pg_conn=None,
+        )
+
+    conn = get_connection()
+    try:
+        return resolve_spatial_hazard_exposure(
+            scenario_id=scenario_id,
+            assets=assets,
+            region=region,
+            cyclone_severity=cyclone_severity,
+            surge_radius_km=surge_radius_km,
+            hazard_geojson=hazard_geojson,
+            cyclone_center_lat=cyclone_center_lat,
+            cyclone_center_lng=cyclone_center_lng,
+            exposure_only=exposure_only,
+            pg_conn=conn,
+        )
     finally:
         conn.close()

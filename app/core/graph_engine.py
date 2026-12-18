@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import time
 import networkx as nx
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from app.core.spatial_hazard import resolve_spatial_hazard_exposure
 
 ACCESS_DEPENDENCY_MARKERS = ("access", "ambulance", "repair crew", "corridor")
 VALID_SERVICE_CLASSES = ("PWR", "WTR", "TEL", "ACCESS", "UTILITY")
@@ -89,54 +90,43 @@ def resolve_scenario_disruptions(
     default_disruptions: Optional[List[str]] = None,
     cyclone_severity: Optional[str] = "cat4",
     surge_radius_km: Optional[float] = 12.0,
+    assets: Optional[List[Dict[str, Any]]] = None,
+    hazard_geojson: Optional[Dict[str, Any]] = None,
+    cyclone_center_lat: Optional[float] = None,
+    cyclone_center_lng: Optional[float] = None,
+    exposure_only: bool = False,
+    pg_conn: Optional[Any] = None,
 ) -> List[str]:
     """
-    Resolves initial hazard-impacted asset IDs consistently for the active
-    scenario, geographic region, cyclone intensity, and storm surge reach.
+    Resolves initial hazard-impacted asset IDs via spatial geometry & geodesic distance
+    (zero hardcoded asset IDs for flood/cyclone) for the active scenario & region.
     """
     reg = (region or "bhimavaram").lower()
+    if reg == "empty" or (scenario_id or "flood").lower() == "normal":
+        return []
+
+    target_assets = assets
+    if target_assets is None:
+        from app.seed_data import SEED_ASSETS
+        target_assets = SEED_ASSETS if reg == "all" else [a for a in SEED_ASSETS if a.get("region") == reg]
+
     scen = (scenario_id or "flood").lower()
-    sev = (cyclone_severity or "cat4").lower()
-    surge = float(surge_radius_km if surge_radius_km is not None else 12.0)
+    if scen not in ("flood", "cyclone", "grid_trip") and hazard_geojson is None:
+        return list(default_disruptions or [])
 
-    if reg == "empty" or scen == "normal":
-        return []
-
-    if reg == "palakollu":
-        if scen == "flood":
-            return ["pwr-pk-1", "wtr-pk-1"]
-        if scen == "cyclone":
-            if sev == "cat1":
-                shocks = ["tel-pk-2", "trn-pk-1"]
-            elif sev == "cat3":
-                shocks = ["pwr-pk-2", "tel-pk-2"]
-            else:
-                shocks = ["pwr-pk-2", "tel-pk-2", "trn-pk-2"]
-            if surge >= 18.0 and "wtr-pk-1" not in shocks:
-                shocks.append("wtr-pk-1")
-            return shocks
-        if scen == "grid_trip":
-            return ["pwr-pk-1"]
-        return []
-
-    if scen == "flood":
-        return ["pwr-1", "wtr-1", "wtr-5"]
-    if scen == "cyclone":
-        if sev == "cat1":
-            shocks = ["tel-3", "trn-2"]
-        elif sev == "cat3":
-            shocks = ["pwr-2", "tel-1"]
-        else:
-            shocks = ["pwr-2", "tel-1", "trn-3"]
-        if surge >= 18.0:
-            for extra in ("pwr-5", "wtr-3"):
-                if extra not in shocks:
-                    shocks.append(extra)
-        return shocks
-    if scen == "grid_trip":
-        return ["pwr-3"]
-
-    return list(default_disruptions or [])
+    exposure = resolve_spatial_hazard_exposure(
+        scenario_id=scen,
+        assets=target_assets,
+        region=reg,
+        cyclone_severity=cyclone_severity,
+        surge_radius_km=surge_radius_km,
+        hazard_geojson=hazard_geojson,
+        cyclone_center_lat=cyclone_center_lat,
+        cyclone_center_lng=cyclone_center_lng,
+        exposure_only=exposure_only,
+        pg_conn=pg_conn,
+    )
+    return list(exposure["shock_ids"])
 
 
 def _clamp01(val: float) -> float:
@@ -231,6 +221,7 @@ class CascadeSimulationEngine:
         manual_fault_ids: Optional[Iterable[str]] = None,
         repaired_ids: Optional[Iterable[str]] = None,
         config: Optional[CascadeModelConfig] = None,
+        hazard_exposure: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Executes deterministic, double-buffered cascading failure propagation across the multi-sector graph.
@@ -260,6 +251,8 @@ class CascadeSimulationEngine:
             incoming_by_node[n] = grouped
 
         # 1. Initialize snapshot buffers cleanly
+        shock_reasons = (hazard_exposure or {}).get("shock_reasons") or {}
+        exposure_map = (hazard_exposure or {}).get("per_asset") or {}
         prev_state: Dict[str, Dict[str, Any]] = {}
         for node_id in sorted_nodes:
             cap_hours = max(0, int(self.graph.nodes[node_id].get("backup_cap_hours", 0)))
@@ -270,7 +263,7 @@ class CascadeSimulationEngine:
                     "operational_capacity": 0.0,
                     "utility_avail": 0.0,
                     "backup_hours_left": 0,
-                    "failure_reason": "Manual Operator Fault Injection" if is_manual else "Direct Hazard Shock / Physical Damage",
+                    "failure_reason": "Manual Operator Fault Injection" if is_manual else shock_reasons.get(node_id, "Direct Hazard Shock / Physical Damage"),
                     "dependency_chain": [node_id],
                     "access_blocked_by": [],
                 }
@@ -434,12 +427,20 @@ class CascadeSimulationEngine:
         # 3. Write converged snapshot back onto graph nodes & compute Continuous Weighted Resilience
         for n in sorted_nodes:
             st = prev_state[n]
+            exp = exposure_map.get(n) or {}
             self.graph.nodes[n]["status"] = st["status"]
             self.graph.nodes[n]["operational_capacity"] = max(0.0, min(100.0, float(st["operational_capacity"])))
             self.graph.nodes[n]["backup_hours_left"] = max(0, int(st["backup_hours_left"]))
             self.graph.nodes[n]["failure_reason"] = st["failure_reason"]
             self.graph.nodes[n]["dependency_chain"] = st["dependency_chain"]
             self.graph.nodes[n]["access_blocked_by"] = st["access_blocked_by"]
+            self.graph.nodes[n]["hazard_exposed"] = bool(exp.get("hazard_exposed", False))
+            self.graph.nodes[n]["exposure_status"] = exp.get("exposure_status", "unexposed")
+            self.graph.nodes[n]["hazard_distance_m"] = exp.get("hazard_distance_m")
+            self.graph.nodes[n]["damage_basis"] = exp.get(
+                "damage_basis",
+                "manual_fault" if (n in manual_fault_set and n not in repaired_set) else "nominal",
+            )
 
         compute_ms = round((time.perf_counter() - start_time) * 1000, 2)
 

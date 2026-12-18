@@ -10,8 +10,8 @@ import html
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, Request, Response
 from app.core.security import enforce_scope_access, get_client_ip, resolve_principal
-from app.database import db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
-from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
+from app.database import db_evaluate_spatial_hazard, db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
+from app.core.graph_engine import CascadeSimulationEngine
 from app.core.optimizer import RecoveryOptimizer
 
 router = APIRouter(prefix="/export", tags=["Export"])
@@ -28,17 +28,19 @@ def _safe_csv_cell(value) -> str:
 def _compute_export_bundle(scenario_id: str, region: str, time_hour: int, cyclone_severity: str, surge_radius_km: float):
     scenario = db_get_scenario(scenario_id)
     scenario_name = scenario["name"] if scenario else "Baseline Normal"
-    default_disruptions = list(scenario["initial_disruptions"]) if scenario else []
-    disruptions = resolve_scenario_disruptions(
+    target_region = region.lower() if region and region.lower() != "all" else None
+    assets = db_get_all_assets(region=target_region)
+    hazard_exposure = db_evaluate_spatial_hazard(
         scenario_id=scenario_id,
+        assets=assets,
         region=region,
-        default_disruptions=default_disruptions,
         cyclone_severity=cyclone_severity,
         surge_radius_km=surge_radius_km,
     )
+    disruptions = list(hazard_exposure["shock_ids"])
+    if scenario_id not in ("flood", "cyclone", "grid_trip", "normal") and scenario:
+        disruptions = list(scenario["initial_disruptions"])
 
-    target_region = region.lower() if region and region.lower() != "all" else None
-    assets = db_get_all_assets(region=target_region)
     edges = db_get_all_edges()
 
     asset_ids_in_scope = {a["id"] for a in assets}
@@ -49,7 +51,7 @@ def _compute_export_bundle(scenario_id: str, region: str, time_hour: int, cyclon
     ]
 
     engine = CascadeSimulationEngine(assets, scoped_edges)
-    sim = engine.run_simulation(initial_disrupted_ids=disruptions, time_hour=time_hour)
+    sim = engine.run_simulation(initial_disrupted_ids=disruptions, time_hour=time_hour, hazard_exposure=hazard_exposure)
     optimizer = RecoveryOptimizer(sim["assets"], engine)
     plan = optimizer.solve_recovery_plan()
     return scenario_name, sim, plan

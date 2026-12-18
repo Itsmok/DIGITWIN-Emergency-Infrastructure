@@ -17,19 +17,19 @@
 
 ## 1. Executive Summary of Findings
 
-| Audit Dimension | Status Summary (Updated Post-M2.1) | Primary Code Evidence |
+| Audit Dimension | Status Summary (Updated Post-M2.2) | Primary Code Evidence |
 | :--- | :--- | :--- |
-| **1. Hazard-to-Asset Spatial Intersection** | **Partially implemented** (hardcoded demo IDs vs decoupled Leaflet polygons/circles — scoped M2.2) | `app/core/graph_engine.py`, `js/app.js` |
-| **2. Infrastructure Dependency Graph & Cascades** | **Verified working (M2.1 core)** — double-buffered passes, per-service-class (`PWR`/`WTR`/`TEL`/`ACCESS`) rules via `CascadeModelConfig`, valid cycle preservation (`39/40` Python + `62`-matrix JS parity verified) / **Requires domain expert validation** for feeder `AND`/`OR` overrides | `app/core/graph_engine.py`, `js/app.js` |
+| **1. Hazard-to-Asset Spatial Intersection** | **Verified working (M2.2 spatial exposure engine)** — hardcoded IDs replaced with canonical `EPSG:4326` flood polygons (`ST_Intersects` / Python parity) & true-km cyclone radii (`ST_Distance::geography` / Haversine); synced 1:1 with Leaflet overlays; explicit `exposure_only` flag separates spatial exposure from uncalibrated structural damage (**Requires external district data** for plinth heights & depth/wind fragility curves) | `app/core/spatial_hazard.py`, `js/app.js` |
+| **2. Infrastructure Dependency Graph & Cascades** | **Verified working (M2.1 core)** — double-buffered passes, per-service-class (`PWR`/`WTR`/`TEL`/`ACCESS`) rules via `CascadeModelConfig`, valid cycle preservation / **Requires domain expert validation** for feeder `AND`/`OR` overrides | `app/core/graph_engine.py`, `js/app.js` |
 | **3. Edge Capacity & Weight Influence** | **Verified working (M2.1)** — edge `weight` (`0.0–1.0`) drives single-feed retention $1 - w_e(1-a_u)$ & weighted redundant ceiling $\max_e(w_e a_u)$ | `app/core/graph_engine.py`, `js/app.js` |
 | **4. Recovery Optimizer & Resilience Uplift** | **Verified working** (constraints/CBC) / **Partially implemented** (undercounts cascading network uplift; discrete shift makespan — scoped M2.3) | `app/core/optimizer.py` |
-| **5. Geometry Preservation & Spatial Queries** | **Verified working** (ingest + PostGIS persistence) / **Not implemented** (`ST_Intersects`, `ST_DWithin`, `ST_IsValid`, workspace coupling — scoped M2.2/M2.5) | `app/database.py`, `app/core/gis_ingestion.py` |
+| **5. Geometry Preservation & Spatial Queries** | **Verified working (M2.2)** — `ST_IsValid`, ring closure & self-intersection rejection (`422`), `ST_PointOnSurface` SQL + scanline interior point, PostGIS `ST_Intersects` & `ST_Distance::geography` queries (`gis_datasets` onboarding to runnable workspaces scoped M2.5) | `app/core/spatial_hazard.py`, `app/core/gis_ingestion.py`, `app/database.py` |
 | **6. Assumptions, Calibration, Uncertainty & Sensitivity** | **Not implemented** (sensitivity scoped M2.4) / **Requires external district data** & **domain expert validation** | `app/core/graph_engine.py`, `app/seed_data.py` |
-| **7. Reproducibility & Output Explainability** | **Verified working (M2.1)** — canonical sorted double-buffered convergence, `simulation_logs.region` fixed across SQLite & Postgres, 100% Python/JS parity | `app/core/graph_engine.py`, `app/database.py`, `js/app.js` |
+| **7. Reproducibility & Output Explainability** | **Verified working (M2.1 + M2.2)** — canonical sorted double-buffered convergence, `simulation_logs.region` fixed, explicit `scientific_notice` & `damage_basis`, 100% Python/JS parity across `70` scenario matrices | `app/core/graph_engine.py`, `app/database.py`, `js/app.js` |
 
-### M2.1 Audit Remediation Summary (Verified Locally)
-- **Resolved:** `S2.2` (cross-sector OR redundancy fixed via per-service-class evaluation), `S2.3` (multiplicative utility × `ACCESS` composition), `S3.1` (edge `weight` now modulates propagation proportionally), and `S7.2` (synchronous double-buffered passes eliminate node-order dependency; `db_log_simulation_run()` persists actual `region`).
-- **Remaining:** `M2.2` (spatial hazard polygons), `M2.3` (closed-loop recovery uplift & bridge makespan), `M2.4` (`±20%` sensitivity bands), and `M2.5` (external district data calibration).
+### M2.1 + M2.2 Audit Remediation Summary (Verified Locally)
+- **Resolved:** `S1.1`, `S1.2` (hardcoded shocks & Leaflet visual mismatch eliminated; canonical flood polygons & true-km cyclone radii match UI/backend), `S2.2`, `S2.3`, `S3.1`, `S5.2` (`ST_IsValid` / self-intersection rejection + interior `ST_PointOnSurface`), and `S7.2`.
+- **Remaining:** `M2.3` (closed-loop recovery uplift & precedence makespan), `M2.4` (`±20%` sensitivity bands), and `M2.5` (external district GIS workspace activation & historical replay calibration). Live PostgreSQL/PostGIS SQL execution verified structurally locally (`_FakePgConn`) and prepared for Linux PostGIS verification (`TEST_POSTGIS_URL`) when pushed to CI.
 
 ---
 

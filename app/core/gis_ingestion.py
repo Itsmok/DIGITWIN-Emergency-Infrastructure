@@ -14,6 +14,7 @@ import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from app.core.spatial_hazard import representative_point_on_surface, validate_geojson_geometry
 
 SUPPORTED_LAYER_TYPES = (
     "district_boundary",
@@ -40,27 +41,8 @@ MAX_CSV_BYTES = 2_000_000
 
 
 def _centroid_from_geometry(geometry: Dict[str, Any]) -> Tuple[Optional[float], Optional[float], str]:
-    """Extracts representative centroid [lat, lng] from Point, Polygon, MultiPolygon, or LineString."""
-    gtype = (geometry or {}).get("type", "")
-    coords = (geometry or {}).get("coordinates")
-    if not coords:
-        return None, None, gtype
-
-    def _collect_pairs(node, out):
-        if isinstance(node, (list, tuple)) and len(node) >= 2 and isinstance(node[0], (int, float)) and isinstance(node[1], (int, float)):
-            out.append((float(node[0]), float(node[1])))
-        elif isinstance(node, (list, tuple)):
-            for child in node:
-                _collect_pairs(child, out)
-
-    pairs: List[Tuple[float, float]] = []
-    _collect_pairs(coords, pairs)
-    if not pairs:
-        return None, None, gtype
-
-    lng = sum(p[0] for p in pairs) / len(pairs)
-    lat = sum(p[1] for p in pairs) / len(pairs)
-    return lat, lng, gtype
+    """Returns representative [lat, lng] using ST_PointOnSurface-equivalent interior point logic."""
+    return representative_point_on_surface(geometry)
 
 
 def validate_crs(crs_value: Optional[str]) -> Tuple[bool, str]:
@@ -144,6 +126,12 @@ def validate_geojson_payload(
         if sector not in SUPPORTED_SECTORS:
             rejected_count += 1
             errors.append(f"Feature[{idx}] ({fid}): Unsupported sector '{sector}'.")
+            continue
+
+        geom_ok, geom_err = validate_geojson_geometry(geom)
+        if not geom_ok:
+            rejected_count += 1
+            errors.append(f"Feature[{idx}] ({fid}): {geom_err}")
             continue
 
         lat, lng, gtype = _centroid_from_geometry(geom)

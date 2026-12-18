@@ -589,6 +589,9 @@ function renderMapMarkers() {
 
     const statusBadgeClass = asset.status === 'operational' ? 'text-emerald-400' : (asset.status === 'disrupted' ? 'text-rose-400 font-bold' : 'text-amber-400 font-bold');
     const opCap = Math.round(asset.operational_capacity ?? (asset.status === 'operational' ? 100 : 0));
+    const expBadge = asset.hazard_exposed
+      ? `<span class="text-cyan-300 font-semibold">${escapeHtml((asset.exposure_status || 'exposed').replace(/_/g, ' '))}${asset.hazard_distance_m != null ? ` (${(asset.hazard_distance_m / 1000).toFixed(1)} km)` : ''}</span>`
+      : `<span class="text-slate-400">Outside Hazard Footprint</span>`;
     const popupContent = `
       <div class="text-xs space-y-1.5 p-1 font-sans">
         <div class="font-bold border-b border-slate-700 pb-1 flex items-center justify-between gap-2">
@@ -597,6 +600,9 @@ function renderMapMarkers() {
         </div>
         <div class="flex justify-between text-slate-300">
           <span>Sector:</span> <strong class="text-white">${escapeHtml(sectorMeta.name || asset.sector)}</strong>
+        </div>
+        <div class="flex justify-between text-slate-300">
+          <span>Spatial Exposure:</span> ${expBadge}
         </div>
         <div class="flex justify-between text-slate-300">
           <span>Status:</span> <span class="${statusBadgeClass} uppercase text-[10px]">${escapeHtml(asset.status.replace('_', ' '))} (${opCap}%)</span>
@@ -659,11 +665,11 @@ function updateHazardOverlay() {
   }
 
   if (state.activeScenario === 'flood') {
-    const floodCoords = isPalakollu
-      ? [[16.539, 81.716], [16.539, 81.734], [16.522, 81.732], [16.521, 81.717]]
-      : [[16.602, 81.452], [16.598, 81.535], [16.550, 81.515], [16.548, 81.462]];
+    const floodPoly = (DEFAULT_FLOOD_ZONES_JS[state.activeRegion] || DEFAULT_FLOOD_ZONES_JS.bhimavaram).geometry.coordinates[0];
+    // Convert GeoJSON [lng, lat] to Leaflet [lat, lng]
+    const floodLatLngs = floodPoly.slice(0, -1).map(([lng, lat]) => [lat, lng]);
 
-    state.hazardLayer = L.polygon(floodCoords, {
+    state.hazardLayer = L.polygon(floodLatLngs, {
       color: '#06b6d4',
       weight: 2,
       dashArray: '6, 4',
@@ -673,9 +679,12 @@ function updateHazardOverlay() {
     }).addTo(state.leafletMap);
     if (legendEl) legendEl.textContent = '▨ Flood Inundation Zone';
   } else if (state.activeScenario === 'cyclone') {
-    const center = isPalakollu ? [16.528, 81.735] : [16.515, 81.535];
-    const surgeKm = parseFloat(state.cycloneSurgeKm) || 12;
-    const radiusMeters = surgeKm * 280; // Scaled municipal impact buffer
+    const cDef = DEFAULT_CYCLONE_PARAMS_JS[state.activeRegion] || DEFAULT_CYCLONE_PARAMS_JS.bhimavaram;
+    const center = [cDef.centerLat, cDef.centerLng];
+    const surgeKm = Math.max(0.5, Math.min(100, parseFloat(state.cycloneSurgeKm) || 12));
+    const coreFrac = CYCLONE_CORE_FRACTIONS_JS[state.cycloneSeverity] || 1.0;
+    const radiusMeters = surgeKm * 1000.0; // True WGS84 geodesic km -> meters
+    const coreMeters = radiusMeters * coreFrac;
     const sevColor = state.cycloneSeverity === 'cat1' ? '#f59e0b' : (state.cycloneSeverity === 'cat3' ? '#fb7185' : '#ef4444');
 
     state.cycloneLayer = L.layerGroup([
@@ -685,19 +694,19 @@ function updateHazardOverlay() {
         weight: 2,
         dashArray: '6, 5',
         fillColor: sevColor,
-        fillOpacity: 0.15,
+        fillOpacity: 0.12,
         interactive: false
       }),
       L.circle(center, {
-        radius: radiusMeters * 0.55,
+        radius: coreMeters,
         color: '#f43f5e',
         weight: 1.5,
         fillColor: '#f43f5e',
-        fillOpacity: 0.14,
+        fillOpacity: 0.15,
         interactive: false
       })
     ]).addTo(state.leafletMap);
-    if (legendEl) legendEl.textContent = `🌀 Surge Zone (${surgeKm}km)`;
+    if (legendEl) legendEl.textContent = `🌀 Surge Zone (${surgeKm}km • Core ${(surgeKm * coreFrac).toFixed(1)}km)`;
   } else {
     if (legendEl) legendEl.textContent = state.activeScenario === 'grid_trip' ? '⚡ Grid Instability Zone' : '🛡 Baseline Nominal';
   }
@@ -824,60 +833,178 @@ function evaluateClassRawAvailability(edges, prevAvail, mode, redundantMarginCap
   return { rawAvail: clamp01(Math.min(redundantMarginCap, bestFeed)), impairedIds };
 }
 
-function getLocalScenarioShocks(scenarioId, region, cycloneSeverity, surgeKm) {
-  if (region === 'empty' || scenarioId === 'normal') return [];
-  if (region === 'palakollu') {
-    if (scenarioId === 'flood') {
-      return [
-        ['pwr-pk-1', 'Direct Flood Inundation of Switchyard'],
-        ['wtr-pk-1', 'Water Works Pumping Pit Flooding']
-      ];
+// Canonical EPSG:4326 synthetic hazard geometries shared 1:1 with app/core/spatial_hazard.py
+const DEFAULT_FLOOD_ZONES_JS = {
+  bhimavaram: {
+    geometry: {
+      type: 'Polygon',
+      coordinates: [[[81.452, 16.602], [81.498, 16.600], [81.495, 16.548], [81.455, 16.548], [81.452, 16.602]]]
     }
-    if (scenarioId === 'cyclone') {
-      const shocks = cycloneSeverity === 'cat1'
-        ? [['tel-pk-2', 'Cellular Mast Wind Shear'], ['trn-pk-1', 'Transit Terminal Wind Disruption']]
-        : cycloneSeverity === 'cat3'
-          ? [['pwr-pk-2', 'Gale Winds Feeder Severed'], ['tel-pk-2', 'Cellular Mast Sheared by High Winds']]
-          : [
-              ['pwr-pk-2', '215 km/h Gale Winds: East Feeder Tower Sheared'],
-              ['tel-pk-2', 'Cellular Mast Sheared by High Winds'],
-              ['trn-pk-2', 'Canal Bridge Debris Blockage']
-            ];
-      if (surgeKm >= 18) shocks.push(['wtr-pk-1', 'Coastal Storm Surge Inundation (20 km)']);
-      return shocks;
+  },
+  palakollu: {
+    geometry: {
+      type: 'Polygon',
+      coordinates: [[[81.720, 16.536], [81.7255, 16.536], [81.7255, 16.524], [81.720, 16.524], [81.720, 16.536]]]
     }
-    if (scenarioId === 'grid_trip') return [['pwr-pk-1', 'Baseload Feeder Trip']];
-    return [];
+  }
+};
+
+const DEFAULT_CYCLONE_PARAMS_JS = {
+  bhimavaram: { centerLat: 16.446, centerLng: 81.588 },
+  palakollu: { centerLat: 16.462, centerLng: 81.780 }
+};
+
+const CYCLONE_CORE_FRACTIONS_JS = { cat1: 0.65, cat3: 0.85, cat4: 1.00 };
+
+function haversineDistanceMetersJS(lat1, lng1, lat2, lng2) {
+  const R = 6371000.0;
+  const rad = d => (d * Math.PI) / 180.0;
+  const p1 = rad(lat1);
+  const p2 = rad(lat2);
+  const dp = rad(lat2 - lat1);
+  const dl = rad(lng2 - lng1);
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * (Math.sin(dl / 2) ** 2);
+  return 2.0 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0.0, 1.0 - a)));
+}
+
+function pointOnSegmentJS(px, py, ax, ay, bx, by, eps = 1e-11) {
+  const segLen = Math.hypot(bx - ax, by - ay);
+  const orient = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  if (Math.abs(orient) > eps * Math.max(1.0, segLen)) return false;
+  return (
+    Math.min(ax, bx) - eps <= px && px <= Math.max(ax, bx) + eps &&
+    Math.min(ay, by) - eps <= py && py <= Math.max(ay, by) + eps
+  );
+}
+
+function pointInRingStatusJS(lng, lat, ring) {
+  for (let i = 0; i < ring.length - 1; i++) {
+    if (pointOnSegmentJS(lng, lat, ring[i][0], ring[i][1], ring[i + 1][0], ring[i + 1][1])) return 'BOUNDARY';
+  }
+  let inside = false;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i];
+    const [x2, y2] = ring[i + 1];
+    if (((y1 > lat) !== (y2 > lat)) && (lng < ((x2 - x1) * (lat - y1)) / ((y2 - y1) || 1e-15) + x1)) {
+      inside = !inside;
+    }
+  }
+  return inside ? 'INSIDE' : 'OUTSIDE';
+}
+
+function pointIntersectsGeoJSONJS(lat, lng, geomOrFeature) {
+  if (!geomOrFeature) return false;
+  if (geomOrFeature.type === 'FeatureCollection') {
+    return (geomOrFeature.features || []).some(f => pointIntersectsGeoJSONJS(lat, lng, f));
+  }
+  if (geomOrFeature.type === 'Feature') return pointIntersectsGeoJSONJS(lat, lng, geomOrFeature.geometry);
+  if (geomOrFeature.type === 'Polygon') {
+    const rings = geomOrFeature.coordinates || [];
+    if (!rings.length) return false;
+    const outer = pointInRingStatusJS(lng, lat, rings[0]);
+    if (outer === 'OUTSIDE') return false;
+    if (outer === 'BOUNDARY') return true;
+    for (let h = 1; h < rings.length; h++) {
+      const hs = pointInRingStatusJS(lng, lat, rings[h]);
+      if (hs === 'INSIDE') return false;
+      if (hs === 'BOUNDARY') return true;
+    }
+    return true;
+  }
+  if (geomOrFeature.type === 'MultiPolygon') {
+    return (geomOrFeature.coordinates || []).some(poly => pointIntersectsGeoJSONJS(lat, lng, { type: 'Polygon', coordinates: poly }));
+  }
+  return false;
+}
+
+function resolveSpatialHazardExposureJS(scenarioId, assets, region, cycloneSeverity, surgeKm, options = {}) {
+  const reg = (region || 'bhimavaram').toLowerCase();
+  const scen = (scenarioId || 'flood').toLowerCase();
+  const sev = (cycloneSeverity || 'cat4').toLowerCase();
+  const surge = Math.max(0.5, Math.min(100.0, parseFloat(surgeKm) || 12.0));
+  const exposureOnly = Boolean(options.exposureOnly);
+  const perAsset = {};
+  assets.forEach(a => {
+    perAsset[a.id] = { hazard_exposed: false, exposure_status: 'unexposed', hazard_distance_m: null, damage_basis: 'nominal' };
+  });
+
+  if (reg === 'empty' || assets.length === 0 || scen === 'normal') {
+    return { shocks: [], perAsset };
   }
 
-  // Bhimavaram Central District
-  if (scenarioId === 'flood') {
-    return [
-      ['pwr-1', 'Direct Flood Inundation of Switchyard'],
-      ['wtr-1', 'Pumping Pit Water Ingress & Motor Damage'],
-      ['wtr-5', 'River Sluice Debris Blockage & Silt Ingress']
-    ];
-  }
-  if (scenarioId === 'cyclone') {
-    const shocks = cycloneSeverity === 'cat1'
-      ? [['tel-3', 'Cell Tower South-Beta Mast Damage (120 km/h)'], ['trn-2', 'Traffic Signals High Wind Trip']]
-      : cycloneSeverity === 'cat3'
-        ? [['pwr-2', '165 km/h Gale Winds: High-Voltage Feeder Severed'], ['tel-1', 'Central Optical Fiber Backbone Severed']]
-        : [
-            ['pwr-2', '215 km/h Gale Winds: Substation Beta High-Voltage Tower Sheared'],
-            ['tel-1', 'Central Optical Fiber Backbone Severed'],
-            ['trn-3', 'North River Arterial Bridge Blocked by Fallen Debris & Coastal Surge']
-          ];
-    if (surgeKm >= 18) {
-      shocks.push(['pwr-5', 'Deep Storm Surge Substation Flooding (20 km)']);
-      if (cycloneSeverity === 'cat4') shocks.push(['wtr-3', 'South Reservoir Coastal Surge Contamination']);
+  let activePoly = options.hazardGeoJson || null;
+  if (!activePoly && scen === 'flood') {
+    if (reg === 'all') {
+      activePoly = { type: 'FeatureCollection', features: Object.values(DEFAULT_FLOOD_ZONES_JS).map(z => ({ type: 'Feature', geometry: z.geometry })) };
+    } else if (DEFAULT_FLOOD_ZONES_JS[reg]) {
+      activePoly = DEFAULT_FLOOD_ZONES_JS[reg].geometry;
     }
-    return shocks;
   }
-  if (scenarioId === 'grid_trip') {
-    return [['pwr-3', 'Thermal Power Plant 500MW Turbine Trip']];
+
+  if (activePoly) {
+    const shocks = [];
+    assets.forEach(a => {
+      if (pointIntersectsGeoJSONJS(a.lat, a.lng, activePoly)) {
+        perAsset[a.id] = {
+          hazard_exposed: true,
+          exposure_status: 'exposed_polygon_interior',
+          hazard_distance_m: 0.0,
+          damage_basis: exposureOnly ? 'unassessed_exposure_only_no_fragility_curve' : 'spatial_polygon_exposure_synthetic_tabletop'
+        };
+        if (!exposureOnly) shocks.push([a.id, 'Spatially Exposed Inside Flood Inundation Polygon (Synthetic Tabletop Shock)']);
+      }
+    });
+    return { shocks, perAsset };
   }
-  return [];
+
+  if (scen === 'cyclone') {
+    const cDef = DEFAULT_CYCLONE_PARAMS_JS[reg] || DEFAULT_CYCLONE_PARAMS_JS.bhimavaram;
+    const cLat = options.centerLat !== undefined ? options.centerLat : cDef.centerLat;
+    const cLng = options.centerLng !== undefined ? options.centerLng : cDef.centerLng;
+    const coreFrac = CYCLONE_CORE_FRACTIONS_JS[sev] !== undefined ? CYCLONE_CORE_FRACTIONS_JS[sev] : 1.0;
+    const coreKm = surge * coreFrac;
+    const surgeM = surge * 1000.0;
+    const coreM = coreKm * 1000.0;
+    const shocks = [];
+
+    assets.forEach(a => {
+      const distM = roundHalfEven1(haversineDistanceMetersJS(cLat, cLng, a.lat, a.lng));
+      const inCore = distM <= coreM;
+      if (distM <= surgeM) {
+        perAsset[a.id] = {
+          hazard_exposed: true,
+          exposure_status: inCore ? 'exposed_core' : 'exposed_outer_band',
+          hazard_distance_m: distM,
+          damage_basis: exposureOnly
+            ? 'unassessed_exposure_only_no_fragility_curve'
+            : (inCore ? 'spatial_cyclone_core_synthetic_tabletop' : 'exposed_outer_band_no_direct_shock')
+        };
+        if (inCore && !exposureOnly) {
+          shocks.push([a.id, `Cyclone ${sev.toUpperCase()} Radial Core Exposure (${(distM / 1000).toFixed(2)} km <= ${coreKm.toFixed(2)} km)`]);
+        }
+      } else {
+        perAsset[a.id].hazard_distance_m = distM;
+      }
+    });
+    return { shocks, perAsset };
+  }
+
+  if (scen === 'grid_trip') {
+    const tripId = reg === 'palakollu' ? 'pwr-pk-1' : 'pwr-3';
+    const shocks = [];
+    if (!exposureOnly && assets.some(a => a.id === tripId)) {
+      perAsset[tripId] = {
+        hazard_exposed: false,
+        exposure_status: 'grid_trip_source',
+        hazard_distance_m: null,
+        damage_basis: 'generation_trip_baseline_fault'
+      };
+      shocks.push([tripId, 'Baseload Electrical Generation Trip Fault']);
+    }
+    return { shocks, perAsset };
+  }
+
+  return { shocks: [], perAsset };
 }
 
 /**
@@ -922,12 +1049,18 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
     Object.values(grouped).forEach(list => list.sort((x, y) => (x.fromId < y.fromId ? -1 : x.fromId > y.fromId ? 1 : 0)));
   });
 
-  const shocks = getLocalScenarioShocks(
+  const spatial = resolveSpatialHazardExposureJS(
     state.activeScenario,
+    assetsInScope,
     state.activeRegion,
     state.cycloneSeverity,
-    parseFloat(state.cycloneSurgeKm) || 12
+    parseFloat(state.cycloneSurgeKm) || 12,
+    {
+      hazardGeoJson: customConfig?.hazardGeoJson || null,
+      exposureOnly: Boolean(customConfig?.exposureOnly)
+    }
   );
+  const shocks = spatial.shocks;
   const shockMap = new Map(shocks);
   const activeShocks = new Set();
 
@@ -1126,6 +1259,11 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
 
   simAssets.forEach(a => {
     const st = prevState[a.id];
+    const exp = spatial.perAsset[a.id] || {};
+    a.hazard_exposed = Boolean(exp.hazard_exposed);
+    a.exposure_status = exp.exposure_status || 'unexposed';
+    a.hazard_distance_m = exp.hazard_distance_m !== undefined ? exp.hazard_distance_m : null;
+    a.damage_basis = exp.damage_basis || (state.manualFaultIds.has(a.id) && !state.repairedIds.has(a.id) ? 'manual_fault' : 'nominal');
     if (st) {
       a.status = st.status;
       a.operational_capacity = st.operational_capacity;

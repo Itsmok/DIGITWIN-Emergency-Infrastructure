@@ -1366,7 +1366,7 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(
-  src + '\nthis.__runCases = function(cases) { const out = {}; for (const c of cases) { state.activeScenario = c.scenario; state.activeRegion = c.region; state.cycloneSeverity = c.sev; state.cycloneSurgeKm = c.surge; state.simTime = c.hour; state.manualFaultIds = new Set(c.faults || []); state.repairedIds = new Set(c.repairs || []); const snap = evaluateScenarioSnapshot(c.hour); const scoped = snap.assets.filter(a => c.region === "all" || a.region === c.region); const totW = scoped.reduce((s, a) => s + Math.max(1, a.criticality || 3), 0); const wHealth = scoped.reduce((s, a) => s + Math.max(1, a.criticality || 3) * (a.operational_capacity / 100.0), 0); out[c.key] = { resilience: totW ? roundHalfEven1((wHealth / totW) * 100.0) : 0.0, assets: scoped.map(a => [a.id, a.status, a.operational_capacity, a.backup_hours_left]).sort((x, y) => x[0] < y[0] ? -1 : 1) }; } return out; };',
+  src + '\nthis.__runCases = function(cases) { const out = {}; for (const c of cases) { state.activeScenario = c.scenario; state.activeRegion = c.region; state.cycloneSeverity = c.sev; state.cycloneSurgeKm = c.surge; state.simTime = c.hour; state.manualFaultIds = new Set(c.faults || []); state.repairedIds = new Set(c.repairs || []); const snap = evaluateScenarioSnapshot(c.hour); const scoped = snap.assets.filter(a => c.region === "all" || a.region === c.region); const totW = scoped.reduce((s, a) => s + Math.max(1, a.criticality || 3), 0); const wHealth = scoped.reduce((s, a) => s + Math.max(1, a.criticality || 3) * (a.operational_capacity / 100.0), 0); out[c.key] = { resilience: totW ? roundHalfEven1((wHealth / totW) * 100.0) : 0.0, assets: scoped.map(a => [a.id, a.status, a.operational_capacity, a.backup_hours_left, Boolean(a.hazard_exposed), a.exposure_status]).sort((x, y) => x[0] < y[0] ? -1 : 1) }; } return out; };',
   sandbox
 );
 console.log(JSON.stringify(sandbox.__runCases(JSON.parse(process.argv[2]))));
@@ -1374,7 +1374,7 @@ console.log(JSON.stringify(sandbox.__runCases(JSON.parse(process.argv[2]))));
     cases = []
     for reg in ("bhimavaram", "palakollu", "empty"):
         for sc in ("flood", "cyclone", "grid_trip", "normal"):
-            for sev, surge in (("cat1", 12), ("cat4", 20)) if sc == "cyclone" else (("cat4", 12),):
+            for sev, surge in (("cat1", 8), ("cat3", 12), ("cat4", 12), ("cat4", 20)) if sc == "cyclone" else (("cat4", 12),):
                 for hr in (0, 2, 4, 8):
                     cases.append({"key": f"{reg}:{sc}:{sev}:{surge}:{hr}", "region": reg, "scenario": sc, "sev": sev, "surge": surge, "hour": hr})
     cases.append({"key": "manual_repair_bhm", "region": "bhimavaram", "scenario": "cyclone", "sev": "cat4", "surge": 12, "hour": 4, "faults": ["pwr-4"], "repairs": ["pwr-2"]})
@@ -1383,21 +1383,196 @@ console.log(JSON.stringify(sandbox.__runCases(JSON.parse(process.argv[2]))));
     js_raw = subprocess.check_output([node_bin, "-e", js_runner, js_path, json.dumps(cases)], text=True)
     js_out = json.loads(js_raw)
 
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
     for c in cases:
         reg = c["region"]
         assets = [a for a in SEED_ASSETS if reg == "all" or a["region"] == reg]
         ids = {a["id"] for a in assets}
         edges = [e for e in SEED_EDGES if e["from_asset_id"] in ids and e["to_asset_id"] in ids]
-        shocks = resolve_scenario_disruptions(c["scenario"], reg, cyclone_severity=c["sev"], surge_radius_km=c["surge"])
+        exp = resolve_spatial_hazard_exposure(c["scenario"], assets, region=reg, cyclone_severity=c["sev"], surge_radius_km=c["surge"])
         rep = set(c.get("repairs") or [])
-        init_shocks = [s for s in shocks if s not in rep]
+        init_shocks = [s for s in exp["shock_ids"] if s not in rep]
         py_res = CascadeSimulationEngine(assets, edges).run_simulation(
-            init_shocks, time_hour=c["hour"], manual_fault_ids=c.get("faults"), repaired_ids=c.get("repairs")
+            init_shocks, time_hour=c["hour"], manual_fault_ids=c.get("faults"), repaired_ids=c.get("repairs"), hazard_exposure=exp
         )
-        py_tup = sorted([a["id"], a["status"], a["operational_capacity"], a["backup_hours_left"]] for a in py_res["assets"])
+        py_tup = sorted([a["id"], a["status"], a["operational_capacity"], a["backup_hours_left"], bool(a.get("hazard_exposed")), a.get("exposure_status")] for a in py_res["assets"])
         js_entry = js_out[c["key"]]
         assert py_res["resilience_score"] == js_entry["resilience"], f"Resilience mismatch on {c['key']}"
-        assert py_tup == js_entry["assets"], f"Asset state mismatch on {c['key']}"
+        assert py_tup == js_entry["assets"], f"Asset state/exposure mismatch on {c['key']}"
+
+
+def test_m22_polygon_boundary_interior_exterior_holes_and_overlap():
+    """M2.2: Tests point-in-polygon boundary intersection, outside exclusion, holes, and overlapping polygons."""
+    from app.core.spatial_hazard import point_intersects_geojson
+
+    donut = {
+        "type": "Polygon",
+        "coordinates": [
+            [[81.40, 16.40], [81.60, 16.40], [81.60, 16.60], [81.40, 16.60], [81.40, 16.40]],
+            [[81.45, 16.45], [81.55, 16.45], [81.55, 16.55], [81.45, 16.55], [81.45, 16.45]],
+        ],
+    }
+    assert point_intersects_geojson(16.42, 81.42, donut) is True     # Strictly inside outer ring, outside hole
+    assert point_intersects_geojson(16.40, 81.50, donut) is True     # Directly on outer boundary edge
+    assert point_intersects_geojson(16.40, 81.40, donut) is True     # Directly on outer vertex
+    assert point_intersects_geojson(16.50, 81.50, donut) is False    # Strictly inside excluded interior hole
+    assert point_intersects_geojson(16.45, 81.50, donut) is True     # On interior hole boundary
+    assert point_intersects_geojson(16.65, 81.50, donut) is False    # Outside polygon
+
+    overlapping_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "geometry": donut},
+            {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[[81.48, 16.48], [81.52, 16.48], [81.52, 16.52], [81.48, 16.52], [81.48, 16.48]]]}},
+        ],
+    }
+    assert point_intersects_geojson(16.50, 81.50, overlapping_fc) is True  # Covered by second overlapping zone
+
+
+def test_m22_polygon_validation_self_intersection_rings_and_crs():
+    """M2.2: Rejects unclosed rings, zero-area rings, bowtie self-intersections, and invalid CRS with 422."""
+    from fastapi.testclient import TestClient
+    from app.core.spatial_hazard import validate_geojson_geometry
+    from main import app
+
+    bowtie = {
+        "type": "Polygon",
+        "coordinates": [[[81.48, 16.50], [81.52, 16.54], [81.52, 16.50], [81.48, 16.54], [81.48, 16.50]]],
+    }
+    unclosed = {
+        "type": "Polygon",
+        "coordinates": [[[81.48, 16.50], [81.52, 16.50], [81.52, 16.54], [81.48, 16.54]]],
+    }
+    zero_area = {
+        "type": "Polygon",
+        "coordinates": [[[81.48, 16.50], [81.50, 16.50], [81.52, 16.50], [81.48, 16.50]]],
+    }
+    assert validate_geojson_geometry(bowtie)[0] is False
+    assert validate_geojson_geometry(unclosed)[0] is False
+    assert validate_geojson_geometry(zero_area)[0] is False
+
+    client = TestClient(app)
+    for bad_geom in (bowtie, unclosed, zero_area):
+        r_sim = client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "bhimavaram", "hazard_geojson": bad_geom})
+        assert r_sim.status_code == 422
+        r_gis = client.post("/api/v1/gis/validate", json={
+            "dataset_name": "InvalidPoly", "source_department": "Audit", "layer_type": "flood_inundation_zone", "crs": "EPSG:4326",
+            "geojson": {"type": "FeatureCollection", "features": [{"type": "Feature", "id": "bad-1", "properties": {"name": "Bad Zone", "sector": "HAZARD"}, "geometry": bad_geom}]},
+        })
+        assert r_gis.status_code == 200 and r_gis.json()["is_valid"] is False
+
+    r_bad_crs = client.post("/api/v1/gis/validate", json={
+        "dataset_name": "WrongCRS", "source_department": "Audit", "layer_type": "flood_inundation_zone", "crs": "EPSG:3857",
+        "geojson": {"type": "FeatureCollection", "features": [{"type": "Feature", "id": "ok-1", "properties": {"name": "Z", "sector": "HAZARD"}, "geometry": {"type": "Point", "coordinates": [81.5, 16.5]}}]},
+    })
+    assert r_bad_crs.status_code == 200 and r_bad_crs.json()["is_valid"] is False
+
+
+def test_m22_concave_polygon_point_on_surface_inside():
+    """M2.2: Ensures ST_PointOnSurface-equivalent representative point falls inside a concave C-shaped polygon."""
+    from app.core.spatial_hazard import point_intersects_geojson, representative_point_on_surface
+
+    c_poly = {
+        "type": "Polygon",
+        "coordinates": [[
+            [81.40, 16.40], [81.55, 16.40], [81.55, 16.43], [81.43, 16.43],
+            [81.43, 16.57], [81.55, 16.57], [81.55, 16.60], [81.40, 16.60], [81.40, 16.40],
+        ]],
+    }
+    lat, lng, gtype = representative_point_on_surface(c_poly)
+    assert gtype == "Polygon" and lat is not None and lng is not None
+    assert point_intersects_geojson(lat, lng, c_poly) is True
+
+
+def test_m22_exposure_only_vs_custom_geojson_and_cyclone_radii():
+    """M2.2: Separates exposure_only from tabletop shocks, verifies custom polygons & cyclone radius progression."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    r_exp = client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "bhimavaram", "exposure_only": True})
+    assert r_exp.status_code == 200
+    b_exp = r_exp.json()
+    assert b_exp["assessment_mode"] == "spatial_exposure_only"
+    assert sorted(b_exp["exposed_asset_ids"]) == ["pwr-1", "wtr-1", "wtr-5"]
+    assert b_exp["disrupted_count"] == 0 and b_exp["resilience_score"] == 100.0
+    by_id = {a["id"]: a for a in b_exp["assets"]}
+    assert by_id["pwr-1"]["hazard_exposed"] is True and "exposure_only" in by_id["pwr-1"]["damage_basis"]
+    assert by_id["med-1"]["hazard_exposed"] is False
+
+    custom_poly = {"type": "Polygon", "coordinates": [[[81.522, 16.518], [81.528, 16.518], [81.528, 16.533], [81.522, 16.533], [81.522, 16.518]]]}
+    r_cust = client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "bhimavaram", "hazard_geojson": custom_poly, "exposure_only": True})
+    assert r_cust.status_code == 200
+    assert sorted(r_cust.json()["exposed_asset_ids"]) == ["med-1", "tel-1"]
+
+    r_8 = client.post("/api/v1/simulation/run", json={"scenario_id": "cyclone", "region": "bhimavaram", "cyclone_severity": "cat4", "surge_radius_km": 8.0, "exposure_only": True}).json()
+    r_12 = client.post("/api/v1/simulation/run", json={"scenario_id": "cyclone", "region": "bhimavaram", "cyclone_severity": "cat4", "surge_radius_km": 12.0, "exposure_only": True}).json()
+    r_20 = client.post("/api/v1/simulation/run", json={"scenario_id": "cyclone", "region": "bhimavaram", "cyclone_severity": "cat4", "surge_radius_km": 20.0, "exposure_only": True}).json()
+    assert r_8["exposed_count"] < r_12["exposed_count"] < r_20["exposed_count"]
+    assert "pwr-2" in r_12["exposed_asset_ids"] and "pwr-5" not in r_12["exposed_asset_ids"] and "pwr-5" in r_20["exposed_asset_ids"]
+
+    r_rep = client.post("/api/v1/simulation/run", json={"scenario_id": "cyclone", "region": "bhimavaram", "cyclone_severity": "cat4", "surge_radius_km": 8.0, "repaired_ids": ["pwr-2"]}).json()
+    pwr2_rep = {a["id"]: a for a in r_rep["assets"]}["pwr-2"]
+    assert pwr2_rep["hazard_exposed"] is True and pwr2_rep["status"] == "operational"
+
+
+def test_m22_postgis_sql_contract_and_optional_live_equivalence():
+    """M2.2: Verifies PostGIS ST_Intersects / ST_Distance::geography / ST_PointOnSurface SQL contracts."""
+    import os
+    from app.core.spatial_hazard import (
+        DEFAULT_CYCLONE_PARAMS,
+        DEFAULT_FLOOD_ZONES,
+        haversine_distance_m,
+        point_intersects_geojson,
+        postgis_evaluate_polygon_intersections,
+        postgis_evaluate_radial_distances_m,
+    )
+
+    executed = []
+
+    class _FakePgConn:
+        is_pg = True
+
+        def execute(self, sql, params=()):
+            executed.append((sql, params))
+            class _R:
+                def fetchone(self_inner):
+                    if "ST_Intersects" in sql:
+                        return {"hit": True}
+                    return {"dist_m": 7120.5}
+            return _R()
+
+    bhm_assets = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"][:2]
+    poly_res = postgis_evaluate_polygon_intersections(_FakePgConn(), bhm_assets, DEFAULT_FLOOD_ZONES["bhimavaram"]["geometry"])
+    assert poly_res is not None and len(poly_res) == 2
+    assert any("ST_Intersects" in sql and "ST_GeomFromGeoJSON" in sql for sql, _ in executed)
+
+    c_def = DEFAULT_CYCLONE_PARAMS["bhimavaram"]
+    dist_res = postgis_evaluate_radial_distances_m(_FakePgConn(), bhm_assets, c_def["center_lat"], c_def["center_lng"])
+    assert dist_res is not None and len(dist_res) == 2
+    assert any("ST_Distance" in sql and "::geography" in sql for sql, _ in executed)
+
+    pg_url = os.getenv("TEST_POSTGIS_URL") or (os.getenv("DATABASE_URL", "") if os.getenv("DATABASE_URL", "").startswith("postgresql") else "")
+    if pg_url:
+        import psycopg
+        from psycopg.rows import dict_row
+        from app.database import UnifiedConnection
+
+        raw = psycopg.connect(pg_url, row_factory=dict_row, connect_timeout=5)
+        try:
+            uconn = UnifiedConnection(raw, is_pg=True)
+            all_bhm = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+            fgeom = DEFAULT_FLOOD_ZONES["bhimavaram"]["geometry"]
+            pg_hits = postgis_evaluate_polygon_intersections(uconn, all_bhm, fgeom)
+            for a in all_bhm:
+                assert pg_hits[a["id"]] == point_intersects_geojson(a["lat"], a["lng"], fgeom)
+            pg_dists = postgis_evaluate_radial_distances_m(uconn, all_bhm, c_def["center_lat"], c_def["center_lng"])
+            for a in all_bhm:
+                py_d = haversine_distance_m(c_def["center_lat"], c_def["center_lng"], a["lat"], a["lng"])
+                assert abs(pg_dists[a["id"]] - py_d) < 35.0
+        finally:
+            raw.close()
 
 
 

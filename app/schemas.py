@@ -23,6 +23,10 @@ class AssetBase(BaseModel):
     capacity: str = "Emergency Facility"
     downstream_benefit: str = "Public Service"
     failure_reason: Optional[str] = None
+    hazard_exposed: bool = False
+    exposure_status: Optional[str] = None
+    hazard_distance_m: Optional[float] = None
+    damage_basis: Optional[str] = None
 
 class AssetOut(AssetBase):
     model_config = ConfigDict(from_attributes=True)
@@ -51,6 +55,10 @@ class SimulationRequest(BaseModel):
     custom_incidents: Optional[List[AssetBase]] = None
     cyclone_severity: Optional[str] = "cat4"  # cat1, cat3, cat4
     surge_radius_km: Optional[float] = Field(default=12.0, ge=0.0, le=100.0)
+    hazard_geojson: Optional[Dict[str, Any]] = None
+    cyclone_center_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    cyclone_center_lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    exposure_only: bool = False
 
 
 class StepRequest(SimulationRequest):
@@ -67,6 +75,11 @@ class SimulationResponse(BaseModel):
     compute_time_ms: float
     iterations: Optional[int] = None
     converged: Optional[bool] = None
+    assessment_mode: Optional[str] = None
+    spatial_backend: Optional[str] = None
+    exposed_count: Optional[int] = None
+    exposed_asset_ids: Optional[List[str]] = None
+    scientific_notice: Optional[str] = None
     assets: List[AssetOut]
     edges: List[EdgeOut]
 

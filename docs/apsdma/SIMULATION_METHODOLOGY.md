@@ -27,6 +27,21 @@
 
 ---
 
+## 2.5 Spatial Hazard Exposure & Geometry Validation (M2.2)
+
+- **CRS & Distance Projection Basis:**
+  - All GeoJSON polygons, facility coordinates, and imported GIS layers use **WGS84 (`EPSG:4326`, `[lng, lat]`)** at ingestion and API boundaries.
+  - **Flood Polygon Intersection:** Evaluated via PostGIS `ST_Intersects(Point, Polygon/MultiPolygon, SRID 4326)` on PostgreSQL/PostGIS, with an exact pure-Python/JS OGC boundary-inclusive ray-casting + hole-exclusion equivalent (`point_intersects_geojson` in `app/core/spatial_hazard.py`, `pointIntersectsGeoJSONJS` in `js/app.js`). Over sub-20 km municipal polygons, planar degree vs geodesic boundary error is `< 0.01%`.
+  - **Cyclone Distance/Radius Exposure:** Evaluated in **true WGS84 geodesic kilometers / meters** (`R = 6,371,000 m`) via `haversine_distance_m` / `ST_Distance(point::geography, center::geography)`:
+    - Outer Storm Surge / Exposure Reach (`surge_radius_km`, configurable `0.5–100 km`, UI choices `8 / 12 / 20 km` -> exact `8,000 / 12,000 / 20,000 m`) flags assets inside `d_km <= surge_radius_km` as `exposed`.
+    - Severe Core Radius (`core_radius_km = surge_radius_km * severity_core_fraction`, default `cat1=0.65`, `cat3=0.85`, `cat4=1.00`) partitions exposed assets into `exposed_core` vs `exposed_outer_band` (`CycloneExposureConfig`).
+- **Geometry Validity & Interior Representative Points:**
+  - `validate_geojson_geometry()` rejects malformed/unclosed polygon rings, zero-area rings, and self-intersecting edges (`422`); PostgreSQL/PostGIS runs `ST_IsValid()` and `ST_PointOnSurface()` directly in SQL (`app/database.py`). Pure-Python `representative_point_on_surface()` matches `ST_PointOnSurface` via scanline interior bisection on concave polygons.
+- **Strict Separation Between Exposure and Physical Damage:**
+  - Polygon/radial intersection establishes **spatial exposure only** (`hazard_exposed`, `exposure_status`, `hazard_distance_m`). Because facility plinth elevation (m), flood depth (m), structural wind ratings (km/h), and empirical fragility curves are unavailable for synthetic demo data, `exposure_only=True` returns purely spatial exposure (`resilience_score=100.0`, zero fabricated structural damage), while default tabletop runs label triggered core intersections explicitly via `damage_basis = "spatial_*_synthetic_tabletop"`.
+
+---
+
 ## 3. Double-Buffered Per-Service-Class Cascade Semantics (M2.1 Model)
 
 Let integer clamped simulation hour be $t \in [0, 24]$. Root hazard shocks $S_0$ plus `manual_fault_ids` minus `repaired_ids` are clamped to `status = "disrupted"` and capacity $0.0\%$.

@@ -15,6 +15,7 @@ from app.core.security import (
     resolve_principal,
 )
 from app.database import (
+    db_evaluate_spatial_hazard,
     db_get_all_assets,
     db_get_all_edges,
     db_get_all_scenarios,
@@ -23,24 +24,48 @@ from app.database import (
     db_write_audit_log,
 )
 from app.schemas import ScenarioOut, SimulationRequest, StepRequest, SimulationResponse, EdgeOut
-from app.core.graph_engine import CascadeSimulationEngine, classify_edge_service, resolve_scenario_disruptions
+from app.core.graph_engine import CascadeSimulationEngine, classify_edge_service
+from app.core.spatial_hazard import DEFAULT_CYCLONE_PARAMS, DEFAULT_FLOOD_ZONES
 
 router = APIRouter(prefix="/simulation", tags=["Simulation"])
 
 
 def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
-    """Shared execution helper for running or stepping a simulation request."""
+    """Shared execution helper evaluating spatial hazard exposure and cascade propagation."""
     scenario = db_get_scenario(req.scenario_id)
     if not scenario:
         raise HTTPException(status_code=404, detail=f"Scenario '{req.scenario_id}' not found")
 
-    initial_disruptions = resolve_scenario_disruptions(
-        scenario_id=req.scenario_id,
-        region=req.region,
-        default_disruptions=list(scenario["initial_disruptions"]),
-        cyclone_severity=req.cyclone_severity,
-        surge_radius_km=req.surge_radius_km,
-    )
+    target_region = req.region.lower() if req.region and req.region.lower() != "all" else None
+    assets_raw = db_get_all_assets(region=target_region)
+
+    # Include session-scoped custom field incidents matching region BEFORE spatial hazard evaluation
+    if req.custom_incidents:
+        existing_ids = {a["id"] for a in assets_raw}
+        for inc in req.custom_incidents:
+            inc_dict = inc.model_dump()
+            if inc_dict["id"] not in existing_ids:
+                if not target_region or inc_dict.get("region", "").lower() == target_region:
+                    assets_raw.append(inc_dict)
+
+    try:
+        hazard_exposure = db_evaluate_spatial_hazard(
+            scenario_id=req.scenario_id,
+            assets=assets_raw,
+            region=req.region,
+            cyclone_severity=req.cyclone_severity,
+            surge_radius_km=req.surge_radius_km,
+            hazard_geojson=req.hazard_geojson,
+            cyclone_center_lat=req.cyclone_center_lat,
+            cyclone_center_lng=req.cyclone_center_lng,
+            exposure_only=req.exposure_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    initial_disruptions = list(hazard_exposure["shock_ids"])
+    if req.scenario_id not in ("flood", "cyclone", "grid_trip", "normal") and req.hazard_geojson is None:
+        initial_disruptions = list(scenario["initial_disruptions"])
 
     if req.manual_fault_id and req.manual_fault_id not in initial_disruptions:
         initial_disruptions.append(req.manual_fault_id)
@@ -51,18 +76,6 @@ def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
 
     if req.repaired_ids:
         initial_disruptions = [d for d in initial_disruptions if d not in req.repaired_ids]
-
-    target_region = req.region.lower() if req.region and req.region.lower() != "all" else None
-    assets_raw = db_get_all_assets(region=target_region)
-
-    # Include session-scoped custom field incidents matching region
-    if req.custom_incidents:
-        existing_ids = {a["id"] for a in assets_raw}
-        for inc in req.custom_incidents:
-            inc_dict = inc.model_dump()
-            if inc_dict["id"] not in existing_ids:
-                if not target_region or inc_dict.get("region", "").lower() == target_region:
-                    assets_raw.append(inc_dict)
 
     edges_raw = db_get_all_edges()
     asset_ids_in_scope = {a["id"] for a in assets_raw}
@@ -89,6 +102,7 @@ def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
         time_hour=req.time_hour,
         manual_fault_ids=req.manual_fault_ids,
         repaired_ids=req.repaired_ids,
+        hazard_exposure=hazard_exposure,
     )
 
     return SimulationResponse(
@@ -102,9 +116,24 @@ def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
         compute_time_ms=result["compute_time_ms"],
         iterations=result["iterations"],
         converged=result["converged"],
+        assessment_mode=hazard_exposure.get("assessment_mode"),
+        spatial_backend=hazard_exposure.get("spatial_backend"),
+        exposed_count=len(hazard_exposure.get("exposed_asset_ids") or []),
+        exposed_asset_ids=hazard_exposure.get("exposed_asset_ids") or [],
+        scientific_notice=hazard_exposure.get("scientific_notice"),
         assets=result["assets"],
         edges=enriched_edges,
     )
+
+
+@router.get("/hazard-zones")
+def list_canonical_hazard_zones(principal: dict = Depends(resolve_principal)):
+    """Returns canonical EPSG:4326 synthetic flood polygons and cyclone center parameters shared with UI."""
+    return {
+        "crs": "EPSG:4326",
+        "flood_zones": DEFAULT_FLOOD_ZONES,
+        "cyclone_params": DEFAULT_CYCLONE_PARAMS,
+    }
 
 
 @router.get("/scenarios", response_model=List[ScenarioOut])
