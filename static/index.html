@@ -832,6 +832,106 @@
 
         </div>
 
+        <!-- M2.4 BOUNDED SENSITIVITY & UNCERTAINTY ANALYSIS PANEL -->
+        <div id="sensitivityPanel" class="bg-slate-950 p-5 rounded-xl border border-cyan-500/30 space-y-4">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-white/5 pb-3">
+            <div>
+              <div class="text-[10px] font-mono text-cyan-400 font-bold uppercase tracking-wider">M2.4 Uncertainty & Robustness Verification</div>
+              <h3 class="text-sm font-bold text-white">Bounded Parameter Sensitivity Sweep</h3>
+              <p class="text-[11px] text-slate-400">Propagates bounded variations through spatial exposure, double-buffered cascades, and recovery optimization.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <label for="sensBoundsPreset" class="text-[11px] text-slate-400 font-mono">Bounds:</label>
+              <select id="sensBoundsPreset" class="bg-slate-900 border border-slate-700 text-cyan-300 text-xs font-semibold rounded px-2 py-1">
+                <option value="0">0% (Exact Baseline Check)</option>
+                <option value="10">±10% Exploratory Sweep</option>
+                <option value="20" selected>±20% Standard Exploratory</option>
+                <option value="30">±30% Wide Stress Envelope</option>
+              </select>
+              <label for="sensEnsembleSamples" class="text-[11px] text-slate-400 font-mono">Joint Samples:</label>
+              <select id="sensEnsembleSamples" class="bg-slate-900 border border-slate-700 text-slate-200 text-xs rounded px-2 py-1">
+                <option value="0" selected>0 (OAT Bounds Only)</option>
+                <option value="8">8 Seeded Samples (seed=42)</option>
+                <option value="16">16 Seeded Samples (seed=42)</option>
+              </select>
+              <button id="btnRunSensitivity" onclick="runSensitivityAnalysisUI()" class="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition flex items-center gap-1.5">
+                <i data-lucide="activity" class="w-3.5 h-3.5"></i>
+                <span>Run Sensitivity Sweep</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="sensDisclaimerBanner" class="bg-amber-950/40 border border-amber-500/40 rounded-lg px-3 py-2 text-[11px] text-amber-200 font-mono">
+            SYNTHETIC ASSUMPTION NOTICE: Sensitivity bounds (±20%) test model robustness under synthetic parameters — NOT calibrated statistical probabilities or official government forecasts.
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div class="bg-slate-900/70 p-3 rounded-lg border border-slate-800">
+              <div class="text-[10px] font-mono text-slate-400 uppercase">Resilience Envelope</div>
+              <div id="sensEnvelopeRange" class="text-sm font-bold text-cyan-300 mt-0.5">--</div>
+              <div id="sensEnvelopeSpan" class="text-[10px] text-slate-500 font-mono">Min / Base / Max</div>
+            </div>
+            <div class="bg-slate-900/70 p-3 rounded-lg border border-slate-800">
+              <div class="text-[10px] font-mono text-slate-400 uppercase">Makespan Range</div>
+              <div id="sensMakespanRange" class="text-sm font-bold text-emerald-400 mt-0.5">--</div>
+              <div class="text-[10px] text-slate-500 font-mono">Precedence-Aware Shift</div>
+            </div>
+            <div class="bg-slate-900/70 p-3 rounded-lg border border-slate-800">
+              <div class="text-[10px] font-mono text-slate-400 uppercase">Infeasible Scenarios</div>
+              <div id="sensInfeasibleCount" class="text-sm font-bold text-rose-400 mt-0.5">--</div>
+              <div class="text-[10px] text-slate-500 font-mono">Zero-Allocation Failures</div>
+            </div>
+            <div class="bg-slate-900/70 p-3 rounded-lg border border-slate-800">
+              <div class="text-[10px] font-mono text-slate-400 uppercase">Scenarios & Runtime</div>
+              <div id="sensComputeSummary" class="text-sm font-bold text-amber-300 mt-0.5">--</div>
+              <div id="sensMethodMode" class="text-[10px] text-slate-500 font-mono">Bounded OAT Sweep</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="bg-slate-900/50 border border-slate-800 rounded-lg p-3 space-y-2">
+              <h4 class="text-[11px] font-mono font-bold text-slate-300 uppercase">Parameter Impact Ranking (Resilience Swing %)</h4>
+              <div class="h-56 relative">
+                <canvas id="chartSensitivityTornado"></canvas>
+              </div>
+            </div>
+            <div class="bg-slate-900/50 border border-slate-800 rounded-lg p-3 overflow-x-auto">
+              <h4 class="text-[11px] font-mono font-bold text-slate-300 uppercase mb-2">Recovery Action Robustness Across Bounds</h4>
+              <table class="w-full text-left border-collapse text-[11px]">
+                <thead>
+                  <tr class="border-b border-slate-800 text-slate-400 font-mono">
+                    <th class="py-1.5 pr-2">Asset</th>
+                    <th class="py-1.5 px-2">Selected %</th>
+                    <th class="py-1.5 px-2">Stability</th>
+                    <th class="py-1.5 px-2">Rank Min–Max</th>
+                    <th class="py-1.5 pl-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="sensRobustnessTableBody" class="divide-y divide-slate-800/70 text-slate-300">
+                  <tr><td colspan="5" class="py-4 text-center text-slate-500 italic">Click "Run Sensitivity Sweep" or open Analytics to evaluate parameter bounds.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-slate-900/50 border border-slate-800 rounded-lg p-3 overflow-x-auto">
+            <h4 class="text-[11px] font-mono font-bold text-slate-300 uppercase mb-2">Parameter Sensitivity & Provenance Breakdown</h4>
+            <table class="w-full text-left border-collapse text-[11px]">
+              <thead>
+                <tr class="border-b border-slate-800 text-slate-400 font-mono">
+                  <th class="py-1.5 pr-2">#</th>
+                  <th class="py-1.5 px-2">Parameter</th>
+                  <th class="py-1.5 px-2">Provenance</th>
+                  <th class="py-1.5 px-2">Lower / Base / Upper Res (%)</th>
+                  <th class="py-1.5 px-2">Max Swing</th>
+                  <th class="py-1.5 pl-2">Action / Rank Shift</th>
+                </tr>
+              </thead>
+              <tbody id="sensParameterTableBody" class="divide-y divide-slate-800/70 text-slate-300"></tbody>
+            </table>
+          </div>
+        </div>
+
       </div>
 
       <!-- VIEW 6: ASSET INVENTORY -->

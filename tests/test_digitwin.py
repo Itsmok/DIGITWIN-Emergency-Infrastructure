@@ -1864,6 +1864,197 @@ console.log(JSON.stringify(sandbox.__optCases(JSON.parse(process.argv[2]))));
         assert py_plan["indirect_resilience_gain_pct"] == j["indirectGain"], f"Indirect gain mismatch on {c['key']}"
 
 
+def test_m24_uncertainty_register_and_zero_uncertainty_identity():
+    """M2.4: Verifies uncertainty provenance register and exact zero-perturbation baseline reproduction."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+    reg_res = client.get("/api/v1/simulation/uncertainty-register")
+    assert reg_res.status_code == 200
+    params = reg_res.json()["parameters"]
+    provs = {p["provenance"] for p in params}
+    assert {"synthetic_assumption", "observed_or_external", "unknown"}.issubset(provs)
+    assert any(p["parameter"] == "flood_depth_fragility_curves" and p["sweepable"] is False for p in params)
+
+    r_base = client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "bhimavaram", "time_hour": 4}).json()
+    r_zero = client.post("/api/v1/simulation/sensitivity", json={
+        "scenario_id": "flood",
+        "region": "bhimavaram",
+        "time_hour": 4,
+        "lower_pct": 0.0,
+        "upper_pct": 0.0,
+        "steps_per_parameter": 2,
+    })
+    assert r_zero.status_code == 200
+    body = r_zero.json()
+    env = body["envelope"]
+    assert env["min_resilience_pct"] == env["baseline_resilience_pct"] == env["max_resilience_pct"] == r_base["resilience_score"]
+    assert env["resilience_span_pct"] == 0.0
+    assert env["min_makespan_hrs"] == env["baseline_makespan_hrs"] == env["max_makespan_hrs"]
+    for act in body["recommendation_robustness"]["all_candidate_actions"]:
+        assert act["selection_stability_index"] == 1.0
+        assert act["rank_volatility"] == 0
+    assert "NOT empirical probability distributions" in body["scientific_disclaimer"]
+
+
+def test_m24_invalid_bounds_and_computational_cap_rejection():
+    """M2.4: Rejects invalid bounds, unknown/unmodeled parameters, and excessive batch counts with 422."""
+    from fastapi.testclient import TestClient
+    from app.core.sensitivity import validate_sensitivity_bounds
+    from main import app
+
+    client = TestClient(app)
+    assert client.post("/api/v1/simulation/sensitivity", json={"lower_pct": 5.0, "upper_pct": 20.0}).status_code == 422
+    assert client.post("/api/v1/simulation/sensitivity", json={"lower_pct": -20.0, "upper_pct": -5.0}).status_code == 422
+    assert client.post("/api/v1/simulation/sensitivity", json={"selected_parameters": ["unknown_param"]}).status_code == 422
+    assert client.post("/api/v1/simulation/sensitivity", json={"selected_parameters": ["flood_depth_fragility_curves"]}).status_code == 422
+    assert client.post("/api/v1/simulation/sensitivity", json={"steps_per_parameter": 5, "ensemble_samples": 50, "lower_pct": -20.0, "upper_pct": 20.0}).status_code == 422
+
+    with pytest.raises(ValueError, match="exceeds cap"):
+        validate_sensitivity_bounds(steps_per_parameter=5, ensemble_samples=50)
+
+
+def test_m24_monotonicity_cascade_spatial_and_seeded_reproducibility():
+    """M2.4: Verifies monotonic response, spatial scaling, seeded determinism, and RBAC district scope enforcement."""
+    from fastapi.testclient import TestClient
+    from app.core.sensitivity import run_bounded_sensitivity_analysis
+    from app.core.security import create_access_token
+    from main import app
+
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+
+    # Backup duration monotonicity at T+6h under cyclone cat4 12km
+    res_bk = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="cyclone", region="bhimavaram", time_hour=6,
+        selected_parameters=["backup_duration"], lower_pct=-30.0, upper_pct=30.0,
+    )
+    imp_bk = res_bk["parameter_impacts"][0]
+    assert imp_bk["lower_resilience_pct"] <= imp_bk["baseline_resilience_pct"] <= imp_bk["upper_resilience_pct"]
+
+    # Cyclone surge radius & flood zone scale sensitivity propagation
+    res_cyc = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="cyclone", region="bhimavaram", time_hour=0, surge_radius_km=12.0,
+        selected_parameters=["cyclone_surge_radius", "edge_weight"], lower_pct=-25.0, upper_pct=40.0,
+    )
+    cyc_imp = {p["parameter"]: p for p in res_cyc["parameter_impacts"]}["cyclone_surge_radius"]
+    assert cyc_imp["lower_resilience_pct"] >= cyc_imp["baseline_resilience_pct"] >= cyc_imp["upper_resilience_pct"]
+    assert cyc_imp["absolute_resilience_swing_pct"] > 0.0
+
+    res_fl = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="flood", region="bhimavaram", time_hour=0,
+        selected_parameters=["flood_zone_scale"], lower_pct=-20.0, upper_pct=50.0,
+    )
+    assert res_fl["envelope"]["min_resilience_pct"] <= res_fl["envelope"]["max_resilience_pct"]
+
+    # Reproducible seeded joint exploration (same seed -> bit-identical output)
+    seed_a = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="cyclone", region="bhimavaram", time_hour=4,
+        lower_pct=-20.0, upper_pct=20.0, ensemble_samples=6, random_seed=42,
+    )
+    seed_b = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="cyclone", region="bhimavaram", time_hour=4,
+        lower_pct=-20.0, upper_pct=20.0, ensemble_samples=6, random_seed=42,
+    )
+    assert seed_a["envelope"] == seed_b["envelope"]
+    assert seed_a["parameter_impacts"] == seed_b["parameter_impacts"]
+    assert seed_a["recommendation_robustness"]["all_candidate_actions"] == seed_b["recommendation_robustness"]["all_candidate_actions"]
+    assert seed_a["total_scenarios_evaluated"] == 1 + (9 * 2) + 6
+
+    # District operator RBAC enforcement on sensitivity endpoint
+    client = TestClient(app)
+    bhm_tok = create_access_token("bhm_op", "district_operator", district_scope="bhimavaram")
+    r_denied = client.post(
+        "/api/v1/simulation/sensitivity",
+        headers={"Authorization": f"Bearer {bhm_tok}"},
+        json={"scenario_id": "flood", "region": "palakollu"},
+    )
+    assert r_denied.status_code == 403
+    r_ok = client.post(
+        "/api/v1/simulation/sensitivity",
+        headers={"Authorization": f"Bearer {bhm_tok}"},
+        json={"scenario_id": "flood", "region": "bhimavaram", "selected_parameters": ["backup_duration"]},
+    )
+    assert r_ok.status_code == 200
+
+
+def test_m24_recommendation_robustness_and_python_javascript_sensitivity_parity():
+    """M2.4: Verifies infeasible/stability tracking and Python vs js/app.js sensitivity sweep parity."""
+    import json
+    import shutil
+    import subprocess
+    from app.core.sensitivity import run_bounded_sensitivity_analysis
+
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+
+    # Tight resource budget triggers infeasibility under -50% resource drop
+    tight_res = {"teams": 1, "techs": 3, "vehicles": 2, "heavy": 1, "pumps": 1, "generators": 1, "max_shift_hours": 10}
+    rob = run_bounded_sensitivity_analysis(
+        bhm_a, bhm_e, scenario_id="flood", region="bhimavaram", resources=tight_res,
+        selected_parameters=["repair_resources", "repair_duration"], lower_pct=-60.0, upper_pct=20.0,
+    )
+    assert rob["envelope"]["infeasible_scenarios_count"] >= 1
+    assert len(rob["recommendation_robustness"]["always_critical_assets"]) >= 1
+
+    # Python vs js/app.js parity check (skipped only if Node.js absent inside slim container)
+    node_bin = shutil.which("node") or (
+        r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe"
+        if os.path.exists(r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe")
+        else None
+    )
+    if not node_bin:
+        pytest.skip("Node.js runtime not found for JS sensitivity parity verification")
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for rel_a, rel_b in (("js", "static/js"), ("index.html", "static/index.html")):
+        if rel_a == "js":
+            p1, p2 = os.path.join(root, "js", "app.js"), os.path.join(root, "static", "js", "app.js")
+        else:
+            p1, p2 = os.path.join(root, "index.html"), os.path.join(root, "static", "index.html")
+        assert open(p1, encoding="utf-8").read() == open(p2, encoding="utf-8").read()
+
+    js_sens_runner = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  window: { location: { hostname: 'localhost', origin: 'http://localhost:8000', protocol: 'http:' } },
+  document: { getElementById: () => null, addEventListener: () => {}, querySelectorAll: () => [] },
+  console, setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {} },
+  navigator: { onLine: true }
+};
+vm.createContext(sandbox);
+vm.runInContext(
+  src + '\nthis.__runSens = function(c) { state.activeScenario = c.scenario; state.activeRegion = c.region; state.cycloneSeverity = c.sev; state.cycloneSurgeKm = c.surge; state.simTime = c.hour; state.activeStrategy = c.strat; state.resources = { ...c.resources }; state.manualFaultIds = new Set(); state.repairedIds = new Set(); return runLocalBoundedSensitivity({ lower_pct: c.lo, upper_pct: c.hi }); };',
+  sandbox
+);
+console.log(JSON.stringify(sandbox.__runSens(JSON.parse(process.argv[2]))));
+"""
+    resources = {"teams": 6, "techs": 12, "vehicles": 8, "heavy": 3, "pumps": 4, "generators": 4, "max_shift_hours": 24}
+    for case in (
+        {"scenario": "flood", "region": "bhimavaram", "sev": "cat4", "surge": 12, "hour": 4, "strat": "bottleneck_cascade", "resources": resources, "lo": -20.0, "hi": 20.0},
+        {"scenario": "cyclone", "region": "bhimavaram", "sev": "cat4", "surge": 12, "hour": 0, "strat": "bottleneck_cascade", "resources": resources, "lo": -20.0, "hi": 20.0},
+    ):
+        js_out = json.loads(subprocess.check_output([node_bin, "-e", js_sens_runner, os.path.join(root, "js", "app.js"), json.dumps(case)], text=True))
+        py_out = run_bounded_sensitivity_analysis(
+            bhm_a, bhm_e,
+            scenario_id=case["scenario"], region=case["region"], time_hour=case["hour"],
+            cyclone_severity=case["sev"], surge_radius_km=case["surge"],
+            resources=resources, strategy=case["strat"],
+            lower_pct=case["lo"], upper_pct=case["hi"],
+        )
+        assert js_out["envelope"]["min_resilience_pct"] == py_out["envelope"]["min_resilience_pct"]
+        assert js_out["envelope"]["baseline_resilience_pct"] == py_out["envelope"]["baseline_resilience_pct"]
+        assert js_out["envelope"]["max_resilience_pct"] == py_out["envelope"]["max_resilience_pct"]
+        assert js_out["total_scenarios_evaluated"] == py_out["total_scenarios_evaluated"] == 19
+
+
+
 
 
 

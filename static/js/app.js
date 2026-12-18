@@ -415,6 +415,7 @@ window.switchTab = function(tabName) {
     renderAssetInventoryTable();
   } else if (tabName === 'analytics') {
     updateAnalyticsCharts();
+    if (typeof window.runSensitivityAnalysisUI === 'function') window.runSensitivityAnalysisUI();
   } else if (tabName === 'resource-planner') {
     updateResourcePlanner();
   }
@@ -1008,7 +1009,33 @@ function resolveSpatialHazardExposureJS(scenarioId, assets, region, cycloneSever
 }
 
 /**
- * Pure simulation evaluator across an arbitrary time hour (used both live and for analytics curves).
+ * Scales a GeoJSON Polygon/MultiPolygon around its bounding-box center (local JS M2.4 fallback).
+ */
+function scaleGeoJsonPolygonJS(geom, scaleFactor) {
+  if (!geom || Math.abs(scaleFactor - 1.0) <= 1e-9) return geom;
+  const g = JSON.parse(JSON.stringify(geom));
+  const rings = g.type === 'Polygon' ? g.coordinates : (g.type === 'MultiPolygon' ? g.coordinates.flat() : []);
+  if (!rings.length || !rings[0].length) return g;
+  const outer = rings[0];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  outer.forEach(([x, y]) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); });
+  const cx = (minX + maxX) / 2.0;
+  const cy = (minY + maxY) / 2.0;
+  const scaleRing = r => {
+    const out = r.map(([x, y]) => [
+      Math.round(Math.max(-180, Math.min(180, cx + scaleFactor * (x - cx))) * 1e6) / 1e6,
+      Math.round(Math.max(-90, Math.min(90, cy + scaleFactor * (y - cy))) * 1e6) / 1e6
+    ]);
+    if (out.length > 0) out[out.length - 1] = [...out[0]];
+    return out;
+  };
+  if (g.type === 'Polygon') g.coordinates = g.coordinates.map(scaleRing);
+  else if (g.type === 'MultiPolygon') g.coordinates = g.coordinates.map(p => p.map(scaleRing));
+  return g;
+}
+
+/**
+ * Pure simulation evaluator across an arbitrary time hour (used both live and for analytics/sensitivity curves).
  */
 function evaluateScenarioSnapshot(timeHour, customConfig = null) {
   const cfg = customConfig ? { ...DEFAULT_CASCADE_CONFIG, ...customConfig } : DEFAULT_CASCADE_CONFIG;
@@ -1024,10 +1051,36 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
   }
   simAssets.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
+  if (customConfig) {
+    simAssets.forEach(a => {
+      if (customConfig.assetCriticalityFactor !== undefined) {
+        a.criticality = Math.max(1, Math.min(5, Math.round((a.criticality || 3) * customConfig.assetCriticalityFactor)));
+      }
+      if (customConfig.backupDurationFactor !== undefined) {
+        const cap = Math.max(0, parseInt(a.backup_cap_hours || 0, 10));
+        a.backup_cap_hours = Math.max(0, Math.min(72, Math.round(cap * customConfig.backupDurationFactor)));
+      }
+      if (customConfig.repairDurationFactor !== undefined) {
+        const dur = Math.max(1, parseInt(a.repair_time_hrs || 4, 10));
+        a.repair_time_hrs = Math.max(1, Math.min(72, Math.round(dur * customConfig.repairDurationFactor)));
+      }
+      if (customConfig.repairCostFactor !== undefined) {
+        const cost = Math.max(1, parseInt(a.repair_cost || 20, 10));
+        a.repair_cost = Math.max(1, Math.min(10000, Math.round(cost * customConfig.repairCostFactor)));
+      }
+    });
+  }
+
   const assetById = {};
   simAssets.forEach(a => { assetById[a.id] = a; });
 
   const simEdges = JSON.parse(JSON.stringify(INITIAL_EDGES));
+  if (customConfig && customConfig.edgeWeightFactor !== undefined) {
+    simEdges.forEach(e => {
+      const baseW = e.weight !== undefined ? e.weight : 1.0;
+      e.weight = Math.max(0.1, Math.min(1.0, Math.round(baseW * customConfig.edgeWeightFactor * 10000) / 10000));
+    });
+  }
   const regionFilter = (state.activeRegion && state.activeRegion !== 'all') ? state.activeRegion : null;
   const assetsInScope = regionFilter
     ? simAssets.filter(a => a.region === regionFilter)
@@ -1049,14 +1102,23 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
     Object.values(grouped).forEach(list => list.sort((x, y) => (x.fromId < y.fromId ? -1 : x.fromId > y.fromId ? 1 : 0)));
   });
 
+  let hazardGeo = customConfig?.hazardGeoJson || null;
+  if (!hazardGeo && customConfig?.floodScaleFactor !== undefined && state.activeScenario === 'flood') {
+    const fDef = DEFAULT_FLOOD_ZONES_JS[(state.activeRegion || 'bhimavaram').toLowerCase()];
+    if (fDef) hazardGeo = scaleGeoJsonPolygonJS(fDef.geometry, customConfig.floodScaleFactor);
+  }
+  const surgeOverride = customConfig?.surgeKmOverride !== undefined
+    ? customConfig.surgeKmOverride
+    : (parseFloat(state.cycloneSurgeKm) || 12);
+
   const spatial = resolveSpatialHazardExposureJS(
     state.activeScenario,
     assetsInScope,
     state.activeRegion,
     state.cycloneSeverity,
-    parseFloat(state.cycloneSurgeKm) || 12,
+    surgeOverride,
     {
-      hazardGeoJson: customConfig?.hazardGeoJson || null,
+      hazardGeoJson: hazardGeo,
       exposureOnly: Boolean(customConfig?.exposureOnly)
     }
   );
@@ -1487,7 +1549,7 @@ function scheduleFeasibleTasksJS(scored, feasibleAssetIds, avail, maxShiftHours)
   return { windows: finished, makespan };
 }
 
-function evaluateClosedLoopUpliftJS(baseRegionAssets, repairedAssetIds) {
+function evaluateClosedLoopUpliftJS(baseRegionAssets, repairedAssetIds, simOverrides = null) {
   const baseResilience = computeNetworkResiliencePctJS(baseRegionAssets);
   if (!repairedAssetIds || repairedAssetIds.length === 0) {
     return {
@@ -1501,7 +1563,10 @@ function evaluateClosedLoopUpliftJS(baseRegionAssets, repairedAssetIds) {
     };
   }
   const repSet = new Set(repairedAssetIds);
-  const afterSnap = evaluateScenarioSnapshot(state.simTime, { extraRepairedIds: repairedAssetIds });
+  const afterSnap = evaluateScenarioSnapshot(state.simTime, {
+    ...(simOverrides?.customConfig || {}),
+    extraRepairedIds: repairedAssetIds
+  });
   const afterRegionAssets = state.activeRegion === 'all'
     ? afterSnap.assets
     : afterSnap.assets.filter(a => a.region === state.activeRegion);
@@ -1539,8 +1604,8 @@ function evaluateClosedLoopUpliftJS(baseRegionAssets, repairedAssetIds) {
   };
 }
 
-function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
-  const allRegionAssets = state.assets.filter(a => state.activeRegion === 'all' || a.region === state.activeRegion);
+function scoreAndAllocateLocalStrategy(candidates, avail, strat, simOverrides = null) {
+  const allRegionAssets = simOverrides?.allRegionAssets || state.assets.filter(a => state.activeRegion === 'all' || a.region === state.activeRegion);
   const disruptedIds = new Set(allRegionAssets.filter(a => a.status === 'disrupted').map(a => a.id));
   const maxShiftHours = Math.max(1, parseInt(avail.max_shift_hours || 24, 10));
 
@@ -1552,7 +1617,7 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
     let downstreamCritSum = 0;
     const downstreamServices = [];
     downstream.forEach(dId => {
-      const d = state.assets.find(item => item.id === dId);
+      const d = allRegionAssets.find(item => item.id === dId);
       if (d) {
         downstreamCritSum += (d.criticality || 3);
         if (downstreamServices.length < 8) downstreamServices.push(`${d.name} (${d.sector})`);
@@ -1728,7 +1793,7 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
   scored.forEach((item, idx) => { item.priority_rank = idx + 1; });
 
   const feasible = scored.filter(i => i.is_feasible);
-  const uplift = evaluateClosedLoopUpliftJS(allRegionAssets, feasible.map(f => f.asset_id));
+  const uplift = evaluateClosedLoopUpliftJS(allRegionAssets, feasible.map(f => f.asset_id), simOverrides);
   const estCost = feasible.reduce((acc, i) => acc + i.repair_cost, 0);
 
   return {
@@ -2815,6 +2880,33 @@ function initAnalyticsCharts() {
       }
     });
   }
+
+  const ctxSens = document.getElementById('chartSensitivityTornado');
+  if (ctxSens) {
+    state.charts.sensitivity = new Chart(ctxSens, {
+      type: 'bar',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Max Resilience Swing (%)',
+          data: [],
+          backgroundColor: 'rgba(6, 182, 212, 0.75)',
+          borderColor: '#06b6d4',
+          borderWidth: 1
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { min: 0, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8' } },
+          y: { grid: { display: false }, ticks: { color: '#cbd5e1', font: { size: 10 } } }
+        }
+      }
+    });
+  }
 }
 
 function updateAnalyticsCharts() {
@@ -2880,6 +2972,264 @@ function updateAnalyticsCharts() {
     state.charts.timeline.update();
   }
 }
+
+// ============================================================================
+// M2.4 BOUNDED SENSITIVITY & UNCERTAINTY ANALYSIS (CLIENT + API PARITY)
+// ============================================================================
+const SENSITIVITY_PARAMS_JS = [
+  { parameter: 'asset_criticality', label: 'Asset Criticality Weights (1-5)', provenance: 'synthetic_assumption' },
+  { parameter: 'edge_weight', label: 'Dependency Edge Strength (w_e)', provenance: 'synthetic_assumption' },
+  { parameter: 'backup_duration', label: 'Emergency Backup Duration (hours)', provenance: 'synthetic_assumption' },
+  { parameter: 'backup_capacity_floor', label: 'Reserve Capacity Floor (fraction)', provenance: 'synthetic_assumption' },
+  { parameter: 'repair_duration', label: 'Estimated Repair Duration (hours)', provenance: 'synthetic_assumption' },
+  { parameter: 'repair_resources', label: 'Available Repair Fleet & Crew Pool', provenance: 'observed_or_external' },
+  { parameter: 'repair_cost', label: 'Estimated Repair Cost ($k proxy)', provenance: 'synthetic_assumption' },
+  { parameter: 'cyclone_surge_radius', label: 'Cyclone Radial Reach (km)', provenance: 'synthetic_assumption' },
+  { parameter: 'flood_zone_scale', label: 'Flood Polygon Boundary Scale (x)', provenance: 'synthetic_assumption' }
+];
+
+function runLocalBoundedSensitivity(options = {}) {
+  const tStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const loPct = options.lower_pct !== undefined ? Number(options.lower_pct) : -20.0;
+  const hiPct = options.upper_pct !== undefined ? Number(options.upper_pct) : 20.0;
+  const baseSurge = parseFloat(state.cycloneSurgeKm) || 12.0;
+
+  function evalSingle(label, pctMap) {
+    const customConfig = {};
+    const resCfg = { ...state.resources };
+    if (pctMap.asset_criticality !== undefined) customConfig.assetCriticalityFactor = 1.0 + pctMap.asset_criticality / 100.0;
+    if (pctMap.edge_weight !== undefined) customConfig.edgeWeightFactor = 1.0 + pctMap.edge_weight / 100.0;
+    if (pctMap.backup_duration !== undefined) customConfig.backupDurationFactor = 1.0 + pctMap.backup_duration / 100.0;
+    if (pctMap.backup_capacity_floor !== undefined) {
+      customConfig.backupCapacityFloor = Math.max(0.05, Math.min(0.95, 0.50 * (1.0 + pctMap.backup_capacity_floor / 100.0)));
+    }
+    if (pctMap.repair_duration !== undefined) customConfig.repairDurationFactor = 1.0 + pctMap.repair_duration / 100.0;
+    if (pctMap.repair_cost !== undefined) customConfig.repairCostFactor = 1.0 + pctMap.repair_cost / 100.0;
+    if (pctMap.repair_resources !== undefined) {
+      const f = 1.0 + pctMap.repair_resources / 100.0;
+      ['teams', 'techs', 'vehicles', 'heavy', 'pumps', 'generators'].forEach(k => {
+        const bVal = Math.max(0, parseInt(resCfg[k] || 0, 10));
+        if (bVal > 0) resCfg[k] = Math.max(0, Math.min(200, Math.round(bVal * f)));
+      });
+    }
+    if (pctMap.cyclone_surge_radius !== undefined) {
+      customConfig.surgeKmOverride = Math.max(0.5, Math.min(100.0, Math.round(baseSurge * (1.0 + pctMap.cyclone_surge_radius / 100.0) * 1000) / 1000));
+    }
+    if (pctMap.flood_zone_scale !== undefined) {
+      customConfig.floodScaleFactor = Math.max(0.5, Math.min(2.0, 1.0 + pctMap.flood_zone_scale / 100.0));
+    }
+
+    const snap = evaluateScenarioSnapshot(state.simTime, customConfig);
+    const regAssets = state.activeRegion === 'all' ? snap.assets : snap.assets.filter(a => a.region === state.activeRegion);
+    const resScore = computeNetworkResiliencePctJS(regAssets);
+    const cands = regAssets.filter(a => a.status === 'disrupted' || a.status === 'at_risk' || a.status === 'degraded');
+    const optOut = scoreAndAllocateLocalStrategy(cands, resCfg, state.activeStrategy, { allRegionAssets: regAssets, customConfig });
+    const feasibleIds = optOut.actions.filter(a => a.is_feasible).map(a => a.asset_id).sort();
+    const rankByAsset = {};
+    optOut.actions.forEach(a => { rankByAsset[a.asset_id] = a.priority_rank; });
+    const isInfeas = cands.length > 0 && feasibleIds.length === 0;
+
+    return {
+      label,
+      resilience_score: resScore,
+      post_repair_resilience_pct: optOut.uplift.post_repair_resilience_pct,
+      estimated_total_hours: optOut.estHours,
+      optimization_status: cands.length === 0 ? 'NOMINAL_NO_REPAIRS_NEEDED' : (isInfeas ? 'INFEASIBLE_UNDER_CONSTRAINTS' : 'HEURISTIC_ALLOCATED'),
+      selected_asset_ids: feasibleIds,
+      critical_asset_ids: cands.map(c => c.id).sort(),
+      rank_by_asset: rankByAsset
+    };
+  }
+
+  const baseline = evalSingle('baseline_0pct', {});
+  const allRuns = [baseline];
+  const parameterImpacts = [];
+
+  SENSITIVITY_PARAMS_JS.forEach(meta => {
+    const loRun = Math.abs(loPct) <= 1e-9 ? baseline : evalSingle(`oat:${meta.parameter}:${loPct}`, { [meta.parameter]: loPct });
+    const hiRun = Math.abs(hiPct) <= 1e-9 ? baseline : evalSingle(`oat:${meta.parameter}:${hiPct}`, { [meta.parameter]: hiPct });
+    if (loRun !== baseline) allRuns.push(loRun);
+    if (hiRun !== baseline) allRuns.push(hiRun);
+
+    const absSwing = roundHalfEven1(Math.max(Math.abs(loRun.resilience_score - baseline.resilience_score), Math.abs(hiRun.resilience_score - baseline.resilience_score)));
+    const mkSwing = Math.max(Math.abs(loRun.estimated_total_hours - baseline.estimated_total_hours), Math.abs(hiRun.estimated_total_hours - baseline.estimated_total_hours));
+    const jaccard = (a, b) => {
+      const sa = new Set(a), sb = new Set(b);
+      if (sa.size === 0 && sb.size === 0) return 0.0;
+      let inter = 0;
+      sa.forEach(x => { if (sb.has(x)) inter++; });
+      const uni = new Set([...a, ...b]).size;
+      return Math.round((1.0 - inter / uni) * 1000) / 1000;
+    };
+    const jMax = Math.max(jaccard(baseline.selected_asset_ids, loRun.selected_asset_ids), jaccard(baseline.selected_asset_ids, hiRun.selected_asset_ids));
+    const rankChanged = JSON.stringify(loRun.rank_by_asset) !== JSON.stringify(baseline.rank_by_asset) || JSON.stringify(hiRun.rank_by_asset) !== JSON.stringify(baseline.rank_by_asset);
+
+    parameterImpacts.push({
+      parameter: meta.parameter,
+      label: meta.label,
+      provenance: meta.provenance,
+      lower_resilience_pct: loRun.resilience_score,
+      baseline_resilience_pct: baseline.resilience_score,
+      upper_resilience_pct: hiRun.resilience_score,
+      absolute_resilience_swing_pct: absSwing,
+      makespan_swing_hrs: mkSwing,
+      selected_actions_jaccard_distance: jMax,
+      priority_order_changed: rankChanged
+    });
+  });
+
+  parameterImpacts.sort((a, b) => (b.absolute_resilience_swing_pct - a.absolute_resilience_swing_pct) || (b.makespan_swing_hrs - a.makespan_swing_hrs) || (a.parameter < b.parameter ? -1 : 1));
+  parameterImpacts.forEach((p, idx) => { p.impact_rank = idx + 1; });
+
+  const totalN = allRuns.length;
+  const unionCands = Array.from(new Set(allRuns.flatMap(r => Object.keys(r.rank_by_asset)))).sort();
+  const baseSel = new Set(baseline.selected_asset_ids);
+  const assetRobustness = unionCands.map(aid => {
+    const aObj = state.assets.find(x => x.id === aid) || { name: aid, sector: 'GEN' };
+    const selCnt = allRuns.filter(r => r.selected_asset_ids.includes(aid)).length;
+    const critCnt = allRuns.filter(r => r.critical_asset_ids.includes(aid)).length;
+    const ranks = allRuns.filter(r => r.rank_by_asset[aid] !== undefined).map(r => r.rank_by_asset[aid]);
+    const inBase = baseSel.has(aid);
+    const matchesBase = allRuns.filter(r => r.selected_asset_ids.includes(aid) === inBase).length;
+    return {
+      asset_id: aid,
+      asset_name: aObj.name,
+      sector: aObj.sector,
+      selection_frequency_pct: roundHalfEven1((selCnt / totalN) * 100.0),
+      selection_stability_index: Math.round((matchesBase / totalN) * 1000) / 1000,
+      always_critical: critCnt === totalN,
+      rank_min: ranks.length ? Math.min(...ranks) : null,
+      rank_max: ranks.length ? Math.max(...ranks) : null,
+      rank_volatility: ranks.length ? Math.max(...ranks) - Math.min(...ranks) : 0
+    };
+  }).sort((a, b) => (b.selection_frequency_pct - a.selection_frequency_pct) || (a.asset_id < b.asset_id ? -1 : 1));
+
+  const resVals = allRuns.map(r => r.resilience_score);
+  const mkVals = allRuns.map(r => r.estimated_total_hours);
+  const infeasCount = allRuns.filter(r => r.optimization_status === 'INFEASIBLE_UNDER_CONSTRAINTS').length;
+  const elapsed = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - tStart;
+
+  return {
+    region: state.activeRegion,
+    scenario_id: state.activeScenario,
+    methodology_mode: 'bounded_oat_sweep_local_js',
+    total_scenarios_evaluated: totalN,
+    compute_time_ms: Math.round(elapsed * 100) / 100,
+    envelope: {
+      baseline_resilience_pct: baseline.resilience_score,
+      min_resilience_pct: Math.min(...resVals),
+      max_resilience_pct: Math.max(...resVals),
+      resilience_span_pct: roundHalfEven1(Math.max(...resVals) - Math.min(...resVals)),
+      baseline_makespan_hrs: baseline.estimated_total_hours,
+      min_makespan_hrs: Math.min(...mkVals),
+      max_makespan_hrs: Math.max(...mkVals),
+      infeasible_scenarios_count: infeasCount
+    },
+    parameter_impacts: parameterImpacts,
+    recommendation_robustness: {
+      all_candidate_actions: assetRobustness
+    },
+    scientific_disclaimer: 'SYNTHETIC ASSUMPTION NOTICE: Exploratory bounded OAT sensitivity under synthetic parameters, NOT probabilistic forecasts.'
+  };
+}
+
+function renderSensitivityResults(data) {
+  if (!data || !data.envelope) return;
+  const env = data.envelope;
+  const elEnv = document.getElementById('sensEnvelopeRange');
+  const elSpan = document.getElementById('sensEnvelopeSpan');
+  const elMk = document.getElementById('sensMakespanRange');
+  const elInf = document.getElementById('sensInfeasibleCount');
+  const elComp = document.getElementById('sensComputeSummary');
+  const elMode = document.getElementById('sensMethodMode');
+  const elDisc = document.getElementById('sensDisclaimerBanner');
+
+  if (elEnv) elEnv.textContent = `${env.min_resilience_pct}% / ${env.baseline_resilience_pct}% / ${env.max_resilience_pct}%`;
+  if (elSpan) elSpan.textContent = `Span: ${env.resilience_span_pct} pts across bounds`;
+  if (elMk) elMk.textContent = `${env.min_makespan_hrs}h – ${env.max_makespan_hrs}h (Base ${env.baseline_makespan_hrs}h)`;
+  if (elInf) elInf.textContent = `${env.infeasible_scenarios_count} / ${data.total_scenarios_evaluated}`;
+  if (elComp) elComp.textContent = `${data.total_scenarios_evaluated} runs (${data.compute_time_ms} ms)`;
+  if (elMode) elMode.textContent = data.methodology_mode || 'bounded_oat_sweep';
+  if (elDisc && data.scientific_disclaimer) elDisc.textContent = data.scientific_disclaimer;
+
+  if (state.charts.sensitivity && Array.isArray(data.parameter_impacts)) {
+    const topParams = data.parameter_impacts.slice(0, 9);
+    state.charts.sensitivity.data.labels = topParams.map(p => p.label.replace(/\s*\(.*\)/, ''));
+    state.charts.sensitivity.data.datasets[0].data = topParams.map(p => p.absolute_resilience_swing_pct);
+    state.charts.sensitivity.update();
+  }
+
+  const rBody = document.getElementById('sensRobustnessTableBody');
+  if (rBody) {
+    const rows = data.recommendation_robustness?.all_candidate_actions || [];
+    rBody.innerHTML = rows.length === 0
+      ? '<tr><td colspan="5" class="py-3 text-center text-slate-500">No disrupted/at-risk repair candidates in active scenario.</td></tr>'
+      : rows.slice(0, 12).map(a => `
+        <tr>
+          <td class="py-1.5 pr-2 font-mono text-white">${escapeHtml(a.asset_id)} <span class="text-slate-400">(${escapeHtml(a.sector)})</span></td>
+          <td class="py-1.5 px-2 font-bold ${a.selection_frequency_pct >= 80 ? 'text-emerald-400' : 'text-amber-300'}">${a.selection_frequency_pct}%</td>
+          <td class="py-1.5 px-2 font-mono text-cyan-300">${a.selection_stability_index}</td>
+          <td class="py-1.5 px-2 font-mono text-slate-300">#${a.rank_min ?? '-'} – #${a.rank_max ?? '-'}</td>
+          <td class="py-1.5 pl-2">${a.always_critical ? '<span class="text-rose-400 font-semibold">Always Critical</span>' : '<span class="text-slate-400">Variable</span>'}</td>
+        </tr>`).join('');
+  }
+
+  const pBody = document.getElementById('sensParameterTableBody');
+  if (pBody && Array.isArray(data.parameter_impacts)) {
+    pBody.innerHTML = data.parameter_impacts.map(p => `
+      <tr>
+        <td class="py-1.5 pr-2 font-mono text-cyan-400">#${p.impact_rank}</td>
+        <td class="py-1.5 px-2 text-white font-semibold">${escapeHtml(p.label)}</td>
+        <td class="py-1.5 px-2 font-mono text-[10px] text-amber-300">${escapeHtml(p.provenance)}</td>
+        <td class="py-1.5 px-2 font-mono">${p.lower_resilience_pct}% / ${p.baseline_resilience_pct}% / ${p.upper_resilience_pct}%</td>
+        <td class="py-1.5 px-2 font-bold text-cyan-300">${p.absolute_resilience_swing_pct} pts</td>
+        <td class="py-1.5 pl-2 font-mono text-slate-300">Makespan ±${p.makespan_swing_hrs}h | Jaccard ${p.selected_actions_jaccard_distance}</td>
+      </tr>`).join('');
+  }
+}
+
+window.runSensitivityAnalysisUI = async function() {
+  const pctAbs = parseFloat(document.getElementById('sensBoundsPreset')?.value || '20');
+  const ensemble = parseInt(document.getElementById('sensEnsembleSamples')?.value || '0', 10);
+  const loPct = pctAbs === 0 ? 0.0 : -Math.abs(pctAbs);
+  const hiPct = pctAbs === 0 ? 0.0 : Math.abs(pctAbs);
+
+  if (useBackendAPI()) {
+    try {
+      const payload = {
+        scenario_id: state.activeScenario,
+        region: state.activeRegion,
+        time_hour: state.simTime,
+        cyclone_severity: state.cycloneSeverity,
+        surge_radius_km: parseFloat(state.cycloneSurgeKm) || 12,
+        manual_fault_ids: Array.from(state.manualFaultIds),
+        repaired_ids: Array.from(state.repairedIds),
+        custom_incidents: state.customIncidents || [],
+        strategy: state.activeStrategy,
+        resources: state.resources,
+        lower_pct: loPct,
+        upper_pct: hiPct,
+        steps_per_parameter: 2,
+        ensemble_samples: ensemble,
+        random_seed: 42
+      };
+      const res = await fetch(`${API_BASE_URL}/simulation/sensitivity`, {
+        method: 'POST',
+        headers: buildApiHeaders(),
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        const apiData = await res.json();
+        renderSensitivityResults(apiData);
+        return;
+      }
+    } catch (_) {
+      // Fallback transparently to deterministic JS evaluator below
+    }
+  }
+  const localData = runLocalBoundedSensitivity({ lower_pct: loPct, upper_pct: hiPct });
+  renderSensitivityResults(localData);
+};
 
 function updateWorkflowView() {
   const elSimName = document.getElementById('wfScenarioName');

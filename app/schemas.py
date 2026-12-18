@@ -139,3 +139,49 @@ class OptimizationResponse(BaseModel):
     remaining_resources: Dict[str, int]
     actions: List[OptimizationAction]
     strategy_comparisons: Optional[List[Dict[str, Any]]] = None
+
+
+class ParameterBoundInput(BaseModel):
+    lower_pct: float = Field(default=-20.0, ge=-90.0, le=0.0)
+    upper_pct: float = Field(default=20.0, ge=0.0, le=200.0)
+
+
+class SensitivityRequest(BaseModel):
+    scenario_id: str = "flood"
+    region: str = "bhimavaram"
+    time_hour: int = Field(default=0, ge=0, le=24)
+    cyclone_severity: Optional[str] = "cat4"
+    surge_radius_km: Optional[float] = Field(default=12.0, ge=0.5, le=100.0)
+    hazard_geojson: Optional[Dict[str, Any]] = None
+    cyclone_center_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    cyclone_center_lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    manual_fault_ids: Optional[List[str]] = None
+    repaired_ids: Optional[List[str]] = None
+    custom_incidents: Optional[List[AssetBase]] = None
+    exposure_only: bool = False
+    strategy: str = "bottleneck_cascade"
+    resources: Optional[ResourceConfig] = None
+    selected_parameters: Optional[List[str]] = None
+    lower_pct: float = Field(default=-20.0, ge=-90.0, le=0.0)
+    upper_pct: float = Field(default=20.0, ge=0.0, le=200.0)
+    parameter_bounds: Optional[Dict[str, ParameterBoundInput]] = None
+    steps_per_parameter: int = Field(default=2, ge=2, le=5)
+    ensemble_samples: int = Field(default=0, ge=0, le=50)
+    random_seed: int = Field(default=42, ge=0, le=2147483647)
+
+
+class SensitivityResponse(BaseModel):
+    region: str
+    scenario_id: str
+    sim_time_hour: int
+    active_strategy: str
+    methodology_mode: str
+    random_seed: Optional[int] = None
+    ensemble_samples: int = 0
+    total_scenarios_evaluated: int
+    compute_time_ms: float
+    envelope: Dict[str, Any]
+    parameter_impacts: List[Dict[str, Any]]
+    recommendation_robustness: Dict[str, Any]
+    uncertainty_register: List[Dict[str, Any]]
+    scientific_disclaimer: str

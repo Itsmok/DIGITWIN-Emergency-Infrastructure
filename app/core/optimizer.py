@@ -96,10 +96,18 @@ class RecoveryOptimizer:
         elif sector == "TEL":
             req["techs"] = 2
             req["teams"] = 1
-        elif sector == "TRN":
+        if sector == "TRN":
             req["teams"] = 2 if crit >= 4 else 1
             req["heavy"] = 1 if ("bridge" in name or crit >= 4) else 0
             req["vehicles"] = 2 if "depot" in name else 1
+
+        mult = asset.get("resource_req_multiplier")
+        if mult is not None:
+            m = max(0.1, float(mult))
+            if abs(m - 1.0) > 1e-6:
+                for k in RESOURCE_KEYS:
+                    if req[k] > 0:
+                        req[k] = max(1, int(round(req[k] * m)))
 
         return req
 

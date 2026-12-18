@@ -122,3 +122,31 @@ By construction, $\Delta R_{\text{net}} = \Delta R_{\text{direct}} + \Delta R_{\
 ### Solver Optimality Honesty & Infeasibility Classification
 - **`is_mathematically_optimal`:** `True` only when OR-Tools `SCIP`/`CBC` proves `pywraplp.Solver.OPTIMAL`; `False` for `FEASIBLE`, greedy heuristic fallback (`HEURISTIC_ALLOCATED`, explicitly labelled `"Suboptimal / Non-Optimal Fallback"`), or `INFEASIBLE_UNDER_CONSTRAINTS`.
 - **`INFEASIBLE_UNDER_CONSTRAINTS` / `NOMINAL_NO_REPAIRS_NEEDED`:** Explicit optimization status + human-readable `infeasibility_reasons` when candidates exist but zero repairs fit under active crew, equipment, blocker, or shift constraints.
+
+---
+
+## 6. Bounded Sensitivity & Parameter Uncertainty Methodology (M2.4)
+
+### Parameter Uncertainty Register & Provenance Separation
+All parameters entering spatial exposure, cascade propagation, and recovery optimization are explicitly classified in `app/core/sensitivity.py` (`PARAMETER_UNCERTAINTY_REGISTER`) across 4 provenance tiers:
+1. **`observed_or_external`:** `repair_resources` (available teams, technicians, vehicles, heavy gear, pumps, generators — external DEOC dispatch roster).
+2. **`synthetic_assumption`:** `asset_criticality` (`[1, 5]`), `edge_weight` (`[0.1, 1.0]`), `backup_duration` (`[0, 72]` h), `backup_capacity_floor` (`[0.05, 0.95]`), `repair_duration` (`[1, 72]` h), `repair_cost` (`[1, 10000]` $k), `cyclone_surge_radius` (`[0.5, 100.0]` km), and `flood_zone_scale` (`[0.5, 2.0]` linear polygon scaling about `ST_PointOnSurface`).
+3. **`engineering_calibrated`:** Currently **none** (marked explicitly uncalibrated until line-department review).
+4. **`unknown` (non-sweepable):** `flood_depth_fragility_curves`, `wind_gust_fragility_thresholds`, and `inter_asset_travel_time_matrix` — excluded from sensitivity sweeps and blocked with HTTP `422` if requested, preventing false confidence from missing physical models.
+
+### End-to-End Bounded Propagation & Formal Metrics
+For every parameter vector $\theta_k$ in One-At-a-Time (OAT) bounds $[\theta^{\text{lower}}_p, \theta^{\text{upper}}_p]$ (default $[-20\%, +20\%]$, constrained within domain bounds and `MAX_ALLOWED_SCENARIOS = 80`) and optional seeded uniform multi-parameter exploration (`random.Random(seed)`):
+1. Apply valid clamped perturbations $\theta_k$ directly to network assets, edges, `CascadeModelConfig`, and spatial hazard geometries.
+2. Execute `resolve_spatial_hazard_exposure` $\rightarrow$ `CascadeSimulationEngine.run_simulation` $\rightarrow$ `RecoveryOptimizer.solve_recovery_plan` end-to-end (never post-hoc percentage curve fitting).
+3. Compute across all $N$ evaluated scenarios:
+   - **Envelope & Swings:** $R_{\min}, R_{\text{base}}, R_{\max}$, span $\Delta R_{\text{span}} = R_{\max} - R_{\min}$, makespan bounds $[T_{\min}, T_{\max}]$, infeasible count $N_{\text{infeasible}}$.
+   - **Parameter Impact Rank:** Sort descending by $\max(|R(\theta^{\text{lower}}_p) - R_{\text{base}}|, |R(\theta^{\text{upper}}_p) - R_{\text{base}}|)$ with relative sensitivity $\frac{\Delta R}{R_{\text{base}}} \times 100\%$.
+   - **Recommendation Robustness (Explicit Mathematical Definition):** For each candidate asset $i$, selection stability index is defined strictly over evaluated bounds as:
+     $$\text{Stability}(i) = \frac{1}{N} \sum_{k=1}^{N} \mathbf{1}\!\big[(i \in S_k) \equiv (i \in S_{\text{base}})\big], \qquad \text{RankVolatility}(i) = \max_k r_k(i) - \min_k r_k(i)$$
+     *(Statistical boundary: Stability indices and uniform sample sweeps quantify deterministic sensitivity under synthetic model assumptions — **never** calibrated probability distributions or real-world failure likelihoods.)*
+
+### Measured Benchmark Envelope & Latency (Windows Python 3.11 / Heuristic Mode, 22 Bhimavaram Assets)
+- **`bhm_flood` (`T+4h`, `±20%` OAT, `19` runs):** `94.33 ms`, resilience `[56.8%, 57.9%, 66.8%]` (`span = 10.0 pts`), `#1 = edge_weight` (`8.9 pts`), `#2 = backup_duration` (`2.9 pts`).
+- **`bhm_cyclone` (`cat4 12km`, `T+6h`, `±20%` OAT, `19` runs):** `115.18 ms`, resilience `[38.8%, 47.4%, 55.3%]` (`span = 16.5 pts`), `#1 = cyclone_surge_radius` (`8.6 pts`).
+- **`bhm_cyclone` (`cat4 20km`, `T+4h`, `±20%` + `16` seeded runs, `35` runs):** `312.16 ms`, resilience `[0.0%, 10.6%, 35.3%]`, makespan `[4h, 14h, 17h]`.
+- **`bhm_flood` (`3`-step grid + `50` seeded runs, `69` runs):** `516.98 ms` (`~7.5 ms/scenario`).

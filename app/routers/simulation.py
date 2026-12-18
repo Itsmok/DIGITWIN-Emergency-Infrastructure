@@ -23,8 +23,17 @@ from app.database import (
     db_log_simulation_run,
     db_write_audit_log,
 )
-from app.schemas import ScenarioOut, SimulationRequest, StepRequest, SimulationResponse, EdgeOut
+from app.schemas import (
+    ScenarioOut,
+    SimulationRequest,
+    StepRequest,
+    SimulationResponse,
+    EdgeOut,
+    SensitivityRequest,
+    SensitivityResponse,
+)
 from app.core.graph_engine import CascadeSimulationEngine, classify_edge_service
+from app.core.sensitivity import PARAMETER_UNCERTAINTY_REGISTER, run_bounded_sensitivity_analysis
 from app.core.spatial_hazard import DEFAULT_CYCLONE_PARAMS, DEFAULT_FLOOD_ZONES
 
 router = APIRouter(prefix="/simulation", tags=["Simulation"])
@@ -290,3 +299,107 @@ def reset_simulation(
         details="Baseline restored at T+0h",
     )
     return res
+
+
+@router.get("/uncertainty-register")
+def get_uncertainty_register(principal: dict = Depends(resolve_principal)):
+    """Returns M2.4 parameter uncertainty register classifying synthetic vs external vs unknown parameters."""
+    return {
+        "parameters": list(PARAMETER_UNCERTAINTY_REGISTER.values()),
+        "scientific_notice": (
+            "Synthetic exploratory sensitivity bounds only; unknown physical fragility curves "
+            "require external APSDMA/IMD/CWC/R&B calibration."
+        ),
+    }
+
+
+@router.post("/sensitivity", response_model=SensitivityResponse)
+def run_sensitivity_analysis(
+    req: SensitivityRequest,
+    request: Request,
+    principal: dict = Depends(resolve_principal),
+):
+    """
+    Runs deterministic bounded parameter sensitivity & optional seeded multi-parameter exploration (M2.4).
+    Enforces strict server-side district isolation and input validation.
+    """
+    enforce_scope_access(principal, target_region=req.region, request=request, resource_id=str(req.region))
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is not None:
+        all_region_map = {a["id"]: a.get("region", "") for a in db_get_all_assets()}
+        ref_ids = list(req.manual_fault_ids or []) + list(req.repaired_ids or [])
+        enforce_asset_ids_scope(principal, ref_ids, all_region_map, request=request)
+        for inc in (req.custom_incidents or []):
+            enforce_scope_access(principal, target_region=inc.region, request=request, resource_id=inc.id)
+
+    scenario = db_get_scenario(req.scenario_id)
+    if not scenario:
+        raise HTTPException(status_code=404, detail=f"Scenario '{req.scenario_id}' not found")
+
+    target_region = req.region.lower() if req.region and req.region.lower() != "all" else None
+    assets_raw = db_get_all_assets(region=target_region)
+    if req.custom_incidents:
+        existing_ids = {a["id"] for a in assets_raw}
+        for inc in req.custom_incidents:
+            inc_dict = inc.model_dump()
+            if inc_dict["id"] not in existing_ids:
+                if not target_region or inc_dict.get("region", "").lower() == target_region:
+                    assets_raw.append(inc_dict)
+
+    edges_raw = db_get_all_edges()
+    asset_ids_in_scope = {a["id"] for a in assets_raw}
+    scoped_edges = [
+        e for e in edges_raw
+        if (e.get("from_asset_id") or e.get("from")) in asset_ids_in_scope
+        and (e.get("to_asset_id") or e.get("to")) in asset_ids_in_scope
+    ]
+
+    p_bounds = (
+        {k: {"lower_pct": v.lower_pct, "upper_pct": v.upper_pct} for k, v in req.parameter_bounds.items()}
+        if req.parameter_bounds
+        else None
+    )
+    res_dict = req.resources.model_dump() if req.resources else None
+
+    try:
+        out = run_bounded_sensitivity_analysis(
+            assets=assets_raw,
+            edges=scoped_edges,
+            scenario_id=req.scenario_id,
+            region=(req.region or "bhimavaram").lower(),
+            time_hour=req.time_hour,
+            cyclone_severity=req.cyclone_severity or "cat4",
+            surge_radius_km=req.surge_radius_km if req.surge_radius_km is not None else 12.0,
+            resources=res_dict,
+            strategy=req.strategy,
+            selected_parameters=req.selected_parameters,
+            lower_pct=req.lower_pct,
+            upper_pct=req.upper_pct,
+            parameter_bounds=p_bounds,
+            steps_per_parameter=req.steps_per_parameter,
+            ensemble_samples=req.ensemble_samples,
+            random_seed=req.random_seed,
+            hazard_geojson=req.hazard_geojson,
+            cyclone_center_lat=req.cyclone_center_lat,
+            cyclone_center_lng=req.cyclone_center_lng,
+            manual_fault_ids=req.manual_fault_ids,
+            repaired_ids=req.repaired_ids,
+            exposure_only=req.exposure_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="SENSITIVITY_ANALYSIS",
+        resource_type="simulation",
+        resource_id=f"{req.region}:{req.scenario_id}",
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=(
+            f"scenarios={out['total_scenarios_evaluated']} "
+            f"res_span=[{out['envelope']['min_resilience_pct']}%..{out['envelope']['max_resilience_pct']}%]"
+        ),
+    )
+    return SensitivityResponse(**out)

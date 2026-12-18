@@ -9,10 +9,10 @@
 
 | Milestone | Title | Fixes Audit Findings | Testable with Synthetic Data Today? | Depends On | Est. Effort |
 | :--- | :--- | :--- | :---: | :--- | :---: |
-| **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2 (cross-sector OR flaw), S2.3 (multi-factor degradation), S3.1 (edge `weight` responsiveness), S7.2 (cyclic determinism & `simulation_logs.region` fix) | **COMPLETED & VERIFIED LOCALLY** (`40 passed` pytest incl. 62-matrix Python/JS parity) | Approval | 3–4 dev days |
-| **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2 (hardcoded IDs vs Leaflet overlays), S5.2 (vertex-mean centroids & polygon intersection) | **COMPLETED & VERIFIED LOCALLY** (`45 passed` pytest incl. `70`-matrix JS parity; live Linux PostGIS SQL run pending CI push) | M2.1 | 4–5 dev days |
-| **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2 (`+21.2%` vs `+30.0%` flood / `+23.5%` vs `+25.3%` cyclone uplift), S4.3 (bridge-before-facility makespan `8h` -> `14h`) | **COMPLETED & VERIFIED LOCALLY** (`50 passed` pytest incl. Python/JS optimizer parity; live Linux OR-Tools CBC comparison pending Linux CI) | M2.1 | 3–4 dev days |
-| **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **Yes** (deterministic perturbation sweeps across `T+0h..T+24h`) | M2.1, M2.3 | 2–3 dev days |
+| **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2, S2.3, S3.1, S7.2 | **COMPLETED & LINUX-VERIFIED** (Run `50235465214`) | Approval | 3–4 dev days |
+| **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2, S5.2 | **COMPLETED & LINUX-VERIFIED** (`PostGIS 3.4.3`, Run `50235465214`) | M2.1 | 4–5 dev days |
+| **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2, S4.3 | **COMPLETED & LINUX-VERIFIED** (`SCIP 10.0.0`, `Cbc 2.10.12`, Run `50235465214`) | M2.1 | 3–4 dev days |
+| **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **COMPLETED & VERIFIED LOCALLY** (`56 passed` pytest incl. Python/JS sensitivity parity) | M2.1, M2.3 | 2–3 dev days |
 | **M2.5** | **GIS-to-Twin Workspace Activation & Pre-Validation Historical Replay CLI** | S5.2 (imported GIS layers isolated from twin), S6.2 (empirical validation readiness) | **Partially** (replay CLI testable on synthetic JSON; empirical calibration **blocked on district data**) | M2.2, External Data | 3–4 dev days |
 
 ---
@@ -48,12 +48,13 @@
   - `pytest -v` -> **50 passed** (`test_m23_bhimavaram_cyclone_cat4_closed_loop_uplift`, `test_m23_bridge_precedence_schedule_and_shift_horizon`, `test_m23_infeasible_zero_repair_and_api_schema_compatibility`, `test_m23_heuristic_honesty_and_solver_benchmark`, and `test_m23_python_javascript_optimizer_parity`), plus `node --check` on `js/app.js` and `static/js/app.js`.
   - Live `SCIP`/`CBC` vs greedy heuristic gap comparison (`test_m23_heuristic_honesty_and_solver_benchmark`) is wired to execute automatically when `ORTOOLS_AVAILABLE=True` on Linux (blocked locally on Windows by `[WinError 4551]`).
 
-### Milestone M2.4 — Uncertainty & Deterministic Parameter Sensitivity Analysis
-- **Targeted Code Changes (`app/core/graph_engine.py`, `app/routers/simulation.py`, `js/app.js`):**
-  1. Add optional `/api/v1/simulation/sensitivity` (or `include_sensitivity=true` flag) performing deterministic parameter sweeps (`-20%`, `nominal`, `+20%`) over synthetic `backup_cap_hours` and repair restoration latency, producing bounded confidence envelopes (`best_case_resilience`, `nominal_resilience`, `conservative_resilience`) and ranking top-3 single-point-of-failure nodes by resilience drop (`ΔR`).
-  2. Explicitly label all outputs in API responses, UI charts, and HTML/CSV exports as **Sensitivity Analysis Under Model Assumptions (Not Probabilistic Weather Forecasts)**.
-- **Verification Criteria (Synthetic):**
-  - Automated invariant checks verify `conservative_resilience <= nominal_resilience <= best_case_resilience` across all `T+0h..T+24h` steps and all scenarios.
+### Milestone M2.4 — Bounded Sensitivity & Parameter Uncertainty Analysis
+- **Targeted Code Changes (`app/core/sensitivity.py`, `app/core/optimizer.py`, `app/schemas.py`, `app/routers/simulation.py`, `index.html`, `js/app.js`):**
+  1. Created `PARAMETER_UNCERTAINTY_REGISTER` classifying 9 sweepable parameters and 3 unknown physical fragility parameters (`flood_depth_fragility_curves`, `wind_gust_fragility_thresholds`, `inter_asset_travel_time_matrix`) across `observed_or_external`, `synthetic_assumption`, and `unknown`.
+  2. Implemented end-to-end bounded OAT + deterministic seeded multi-parameter sampling (`run_bounded_sensitivity_analysis`) propagating perturbations through spatial exposure -> double-buffered cascade -> recovery optimizer, computing resilience/makespan envelopes, parameter impact rankings, action selection frequencies, stability indices, rank volatilities, and infeasible counts under `MAX_ALLOWED_SCENARIOS = 80`.
+  3. Added RBAC-protected `POST /api/v1/simulation/sensitivity` & `GET /api/v1/simulation/uncertainty-register`, plus Impact Analytics UI tornado chart, robustness tables, and synced `js/app.js` / `static/` client fallback.
+- **Verification Criteria (Synthetic) — EXECUTED & PASSED (Local + Parity):**
+  - `pytest tests/test_digitwin.py -v` -> **56 passed** (`test_m24_uncertainty_register_and_zero_uncertainty_identity`, `test_m24_invalid_bounds_and_computational_cap_rejection`, `test_m24_monotonicity_cascade_spatial_and_seeded_reproducibility`, `test_m24_recommendation_robustness_and_python_javascript_sensitivity_parity`), plus `node --check` and byte-identical `static/` mirrors.
 
 ### Milestone M2.5 — Historical Validation Replay Harness (Gated on District Data)
 - **Deliverables (`scripts/validate_historical.py`, schema JSON template):**
