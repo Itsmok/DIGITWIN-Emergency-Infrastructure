@@ -1572,7 +1572,11 @@ def test_m22_postgis_sql_contract_and_optional_live_equivalence():
             pg_dists = postgis_evaluate_radial_distances_m(uconn, all_bhm, c_def["center_lat"], c_def["center_lng"])
             for a in all_bhm:
                 py_d = haversine_distance_m(c_def["center_lat"], c_def["center_lng"], a["lat"], a["lng"])
-                assert abs(pg_dists[a["id"]] - py_d) < 35.0
+                pg_d = pg_dists[a["id"]]
+                # PostGIS ::geography uses WGS84 ellipsoid vs spherical Haversine (~0.25-0.5% difference)
+                assert abs(pg_d - py_d) <= max(25.0, 0.006 * pg_d)
+                for r_m in (8000.0, 12000.0, 20000.0):
+                    assert (pg_d <= r_m) == (py_d <= r_m)
         finally:
             raw.close()
 

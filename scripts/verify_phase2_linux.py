@@ -241,9 +241,14 @@ def verify_postgis_phase2(require_postgis: bool) -> dict:
         max_delta_m = 0.0
         for a in all_bhm:
             py_d = haversine_distance_m(c_def["center_lat"], c_def["center_lng"], a["lat"], a["lng"])
-            delta = abs(pg_dists[a["id"]] - py_d)
+            pg_d = pg_dists[a["id"]]
+            delta = abs(pg_d - py_d)
             max_delta_m = max(max_delta_m, delta)
-            assert delta < 35.0, f"Distance delta too high for {a['id']}: {delta}m"
+            # PostGIS ::geography uses WGS84 ellipsoid vs 6371km sphere (~0.25-0.5% meridional variance)
+            allowed_delta_m = max(25.0, 0.006 * pg_d)
+            assert delta <= allowed_delta_m, f"Distance delta too high for {a['id']}: {delta}m > {allowed_delta_m}m"
+            for r_m in (8000.0, 12000.0, 20000.0):
+                assert (pg_d <= r_m) == (py_d <= r_m), f"Cyclone boundary classification flip at {r_m}m for {a['id']}"
 
         # Verify ST_PointOnSurface sits strictly inside concave polygon
         c_poly = json.dumps({
