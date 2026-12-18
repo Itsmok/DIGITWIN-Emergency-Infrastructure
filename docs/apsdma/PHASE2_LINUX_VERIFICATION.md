@@ -1,48 +1,69 @@
 # DIGITWIN — Phase 2 Linux Validation & Solver Verification Report (M2.1 + M2.2 + M2.3)
 
-**Target Branch:** `feat/apsdma-phase2-scientific-validation`  
-**Phase 1B Isolation:** `.github/workflows/phase1b-linux-integration.yml` and Phase 1B evidence (`6ce7e84` on `feat/apsdma-pilot-readiness`) were inspected and left **100% untouched**.  
-**Workflow Created:** `.github/workflows/phase2-linux-validation.yml` (`push` to `feat/apsdma-phase2-scientific-validation` and `workflow_dispatch`)  
-**Verifier Created:** `scripts/verify_phase2_linux.py`  
+**Branch:** `feat/apsdma-phase2-scientific-validation`  
+**Verified Commit SHA:** `eb7b6abb627479872dbfe1da88f9780710ef7829` (`eb7b6ab`)  
+**GitHub Actions Run:** `50235465214` — **PASSED** ([Run URL](https://github.com/Itsmok/DIGITWIN-Emergency-Infrastructure/actions/runs/50235465214), Artifact ID `17200170714`: `phase2-linux-validation-logs`)  
+**Phase 1B Isolation:** `.github/workflows/phase1b-linux-integration.yml` and Phase 1B evidence (`6ce7e84` on `feat/apsdma-pilot-readiness`) remain untouched.
 
 ---
 
-## 1. Execution Status Matrix (Honest Classification)
+## 1. Execution Environment (Run `50235465214`)
 
-| Validation Scope | Current Status | Where Executed / Blocker |
+- **Runner OS & Kernel:** `Ubuntu 24.04` (`Linux 7.0.0-1020-azure x86_64`, `glibc 2.41`)
+- **Docker / Compose / Host Node:** `Docker 28.0.4`, `Docker Compose v2.38.2`, `Node.js v22.23.5`
+- **Container Python & OR-Tools:** `Python 3.11.18`, `ortools 9.15.6755` (`require_mip=True` / `DIGITWIN_REQUIRE_ORTOOLS=1`)
+- **Host Parity Python:** `Python 3.12.3` (`.ci-venv` with `Node.js v22.23.5`)
+- **Verified Native MIP Solvers:**
+  - **`SCIP 10.0.0 [LP solver: SoPlex 8.0.0]`** — Knapsack trap (`cap=10, w=[6,5,5], v=[61,50,50]`): `OPTIMAL`, objective `100.0`, selected `[0, 1, 1]`
+  - **`Cbc 2.10.12`** — Identical knapsack trap: `OPTIMAL`, objective `100.0`, selected `[0, 1, 1]`
+- **Database / Cache / Proxy Services:** `postgis/postgis:15-3.4-alpine` (`PostGIS 3.4.3`), `redis:7-alpine`, `nginx:1.27-alpine`, and `digitwin` (all 4 containers healthy; only proxy ports `80` and `443` mapped externally).
+
+---
+
+## 2. Verification Summary Matrix
+
+| Validation Scope | Outcome | Evidence & Observed Counts |
 | :--- | :---: | :--- |
-| **Local Python Regression (`tests/test_digitwin.py`)** | **PASSED** (`52 passed` locally) | Windows Python 3.11 + SQLite + Node.js (`ORTOOLS_AVAILABLE=False` due to Windows Application Control `[WinError 4551]`) |
-| **Strict Fail-Closed MIP Check (`require_mip=True` / `DIGITWIN_REQUIRE_ORTOOLS=1`)** | **PASSED** (`2 failed`, exit `1` when solver absent) | Verified `RuntimeError` raised and `pytest` fails cleanly instead of falling back silently |
-| **Ubuntu Docker Build (`Dockerfile` + `docker-compose.yml`)** | **PENDING PUSH APPROVAL** | Requires pushing `feat/apsdma-phase2-scientific-validation` to execute `.github/workflows/phase2-linux-validation.yml` on `ubuntu-24.04` (Docker & WSL unavailable locally on Windows) |
-| **Live OR-Tools `SCIP` & `CBC` Native Solver Execution + Knapsack Trap** | **PENDING PUSH APPROVAL** | Will execute inside `ubuntu-24.04` `digitwin` container with `DIGITWIN_REQUIRE_ORTOOLS=1` (`require_mip=True`) |
-| **Live SCIP vs. CBC vs. Heuristic Scenario Comparison & Precedence** | **PENDING PUSH APPROVAL** | Covered in `scripts/verify_phase2_linux.py` and `test_m23_scip_and_cbc_strict_mip_no_silent_fallback` |
-| **Live PostGIS `ST_Intersects`, `ST_Distance::geography`, `ST_PointOnSurface` Equivalence** | **PENDING PUSH APPROVAL** | Covered with `DIGITWIN_REQUIRE_POSTGIS=1` & `TEST_POSTGIS_URL` pointing to `postgis/postgis:15-3.4-alpine` |
-| **Host Node.js Python/JS Simulation (`70` matrices) & Optimizer Parity** | **PASSED LOCALLY / CI READY** | Verified locally via Node.js; dedicated `.ci-venv/bin/pytest -k "parity"` job runs on `ubuntu-24.04` host |
+| **SCIP (`10.0.0`) & CBC (`2.10.12`) Native Solver Execution** | **PASSED** | `verify_phase2_linux.py --require-postgis`: both solvers instantiate cleanly, solve knapsack trap (`100.0` vs greedy `61.0`), and enforce strict fail-closed rejection (`RuntimeError` raised on nonexistent solver) |
+| **SCIP vs. CBC vs. Heuristic Scenario Benchmarks (`7` cases)** | **PASSED** | Exact `SCIP == CBC` objective agreement across all 7 cases; MIP strictly outperforms greedy heuristic on `5` of `7` cases |
+| **Closed-Loop Uplift, Precedence & Edge Cases** | **PASSED** | Verified against independent re-simulation (`net = direct + indirect` within rounding), `trn-3` (`0->8h`) -> `pwr-1` (`8->14h`) precedence, `12h` drop, `max_shift_hours=1` / `teams=0` `INFEASIBLE_UNDER_CONSTRAINTS`, and `normal` `NOMINAL_NO_REPAIRS_NEEDED` |
+| **Live PostGIS (`3.4.3`) Spatial Parity & Geometry Validity** | **PASSED** | `ST_Intersects` exact match `['pwr-1', 'wtr-1', 'wtr-5']`; max cyclone radial delta `62.476 m` (`<= 0.6%` WGS84 vs `6371 km` sphere bound, zero classification flips across `8/12/20 km`); concave `ST_PointOnSurface` strictly inside polygon (`true`) |
+| **In-Container Full Pytest Suite (`DIGITWIN_REQUIRE_ORTOOLS=1`, `DIGITWIN_REQUIRE_POSTGIS=1`)** | **PASSED** | `50 passed, 2 skipped, 1 warning in 2.62s` (the `2` skipped checks require Node.js inside `python:3.11-slim` and run on the host step below) |
+| **Ubuntu Host Node.js Python/JS Parity Suite** | **PASSED** | `.ci-venv/bin/pytest tests/test_digitwin.py -k "parity" -v`: `2 passed, 50 deselected in 0.81s` (`test_m21_python_javascript_engine_parity` & `test_m23_python_javascript_optimizer_parity`), zero skipped assertions (`52/52` unique tests passing across CI) |
+| **Live Compose Strict Mode, Dual-Worker, Redis & Nginx TLS Smoke Check** | **PASSED** | `scripts/verify_live_stack.py --phase main --rpm-limit 120`: confirmed `auth_mode=strict`, `ortools_available=true`, PostGIS `3.4.3`, two Uvicorn worker PIDs `['10', '9']`, live SCIP optimal solve, and HTTP `429` at request `#121` |
 
 ---
 
-## 2. How Phase 2 Linux Validation Works Without Affecting Phase 1B
+## 3. SCIP vs. CBC vs. Greedy Heuristic Benchmark Results (`phase2_solver_and_postgis_report.json`)
 
-1. **Workflow Isolation:**
-   - `.github/workflows/phase1b-linux-integration.yml` triggers only on `feat/apsdma-pilot-readiness` and was left unmodified.
-   - `.github/workflows/phase2-linux-validation.yml` triggers only on `feat/apsdma-phase2-scientific-validation` (plus manual `workflow_dispatch`), uses minimal `contents: read` permissions, runs on `ubuntu-24.04`, uses ephemeral CI credentials (masked and scrubbed before artifact upload), and never touches `main`, `apsdma-readiness`, or Netlify production.
-2. **Zero Silent Solver Fallback Enforcement:**
-   - `RecoveryOptimizer` now supports `preferred_solver="SCIP" | "CBC"` and `require_mip=True` (also activated globally via `DIGITWIN_REQUIRE_ORTOOLS=1`).
-   - Whenever `DIGITWIN_REQUIRE_ORTOOLS=1` or `require_mip=True` is set, failure to load OR-Tools or obtain a solution from the requested MIP backend raises `RuntimeError` instead of silently falling back to the greedy heuristic.
-   - `test_m22_postgis_sql_contract_and_optional_live_equivalence` fails loudly if `DIGITWIN_REQUIRE_POSTGIS=1` is set without `TEST_POSTGIS_URL`.
-3. **Combined Coverage Executed in CI (`phase2-linux-validation.yml`):**
-   - `scripts/verify_phase2_linux.py --require-postgis`: captures `ortools` version, `SCIP` & `CBC` `SolverVersion()`, proves both solve the binary knapsack trap to `100.0` (`[0,1,1]`), proves SCIP & CBC strictly beat greedy heuristic on the synthetic `MED` vs `TEL-A+TEL-B` team trap (`120.0 > 75.0`), checks precedence (`trn-3` `0->8h` before `pwr-1` `8->14h`, 12h shift exclusion), checks infeasible (`max_shift_hours=1`, `teams=0`) and nominal (`normal`) cases, checks closed-loop net/direct/indirect resilience consistency, and checks PostGIS `ST_Intersects` / `ST_Distance::geography` / concave `ST_PointOnSurface` parity.
-   - `pytest tests/test_digitwin.py -v` inside the built `digitwin` container with `DIGITWIN_REQUIRE_ORTOOLS=1`, `DIGITWIN_REQUIRE_POSTGIS=1`, and live `TEST_POSTGIS_URL`.
-   - `pytest tests/test_digitwin.py -k "parity" -v` on the `ubuntu-24.04` host where `node` is installed, plus `verify_live_stack.py --phase main`.
+| Case | Baseline Res | SCIP Obj | CBC Obj | Heuristic Obj | SCIP/CBC Net Gain (`Direct + Indirect`) | Heuristic Net Gain | Makespan (SCIP / Heur) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`bhm_flood_default`** | `70.0%` | `1284.0` | `1284.0` | `1284.0` | **`+30.0%`** (`21.2 + 8.8`) | `+30.0%` | `6h` / `6h` |
+| **`bhm_cyc12_default`** | `51.2%` | **`1230.0`** | **`1230.0`** | `1186.0` | **`+27.6%`** (`23.5 + 4.1`) | `+25.3%` | `5h` / `5h` |
+| **`bhm_cyc20_default`** | `10.6%` | **`1826.0`** | **`1826.0`** | `1393.0` | **`+25.9%`** (`25.9 + 0.0`) | `+17.6%` | `14h` / `14h` |
+| **`bhm_cyc20_tight12h`** | `10.6%` | **`730.0`** | **`730.0`** | `456.0` | **`+9.4%`** (`9.4 + 0.0`) | `+4.7%` | `5h` / `8h` |
+| **`bhm_cyc20_2teams`** | `10.6%` | **`543.0`** | **`543.0`** | `456.0` | **`+5.3%`** (`5.3 + 0.0`) | `+4.7%` | `5h` / `8h` |
+| **`pk_flood_default`** | `52.2%` | `1815.0` | `1815.0` | `1815.0` | **`+47.8%`** (`40.2 + 7.6`) | `+47.8%` | `8h` / `8h` |
+| **`synthetic_knapsack_trap`** | `0.0%` | **`120.0`** | **`120.0`** | `75.0` | **`+61.5%`** (`61.5 + 0.0`) | `+38.5%` | `4h` / `4h` |
 
 ---
 
-## 3. Exact Push Command Required Once Explicitly Approved
+## 4. Scientific & CI Adjustments Diagnosed During Live Execution
 
-*(Not executed yet in compliance with repository push restrictions.)*
+1. **WGS84 Ellipsoid (`PostGIS ::geography`) vs. Spherical Haversine (`R = 6371 km`) Tolerance (`359a8bf`):**
+   - Initial CI run `50234122609` revealed a `42.03 m` (`0.25%`) distance delta on `pwr-3` (max observed across all 22 assets in run `50235465214`: **`62.476 m`**). At ~`16.5°N`, the WGS84 meridional radius of curvature (~`6340 km`) differs from the mean spherical radius (`6371 km`) by up to `~0.49%`.
+   - Replaced the fixed `< 35.0 m` cap in `scripts/verify_phase2_linux.py` and `tests/test_digitwin.py` with the physically bounded ellipsoid-vs-sphere tolerance `max(25.0, 0.006 * pg_d)` (`<= 0.6%`), plus explicit boolean equality assertions verifying **zero exposure classification flips** at `8 km`, `12 km`, and `20 km` cyclone radii.
+2. **In-Container Test Isolation Rate-Limit Ceiling (`eb7b6ab`):**
+   - Initial CI run `50234896057` hit `429 Too Many Requests` at test #49/52 inside `TestClient(app)` because the 52-test single-IP suite issued more than `120` requests inside 2.55 seconds against the container `.env` default (`DIGITWIN_RATE_LIMIT_RPM=120`).
+   - Added `-e DIGITWIN_RATE_LIMIT_RPM=2000` strictly to the ephemeral `docker compose exec -T ... pytest` step (leaving `.env` at `120` RPM so `verify_live_stack.py` Step 8 still enforces live HTTP `429` throttling at request `#121` through Nginx).
 
-```bash
-git push -u origin feat/apsdma-phase2-scientific-validation
-```
+---
 
-After pushing once, wait for the automatic `Phase 2 Scientific & Solver Linux Validation` workflow run, download `phase2-linux-validation-logs`, inspect all outputs, and update Section 1 above with observed Ubuntu solver versions, exact pytest counts, and the GitHub Actions run ID.
+## 5. Remaining Limitations & Readiness Verdict
+
+- **Remaining Scientific & Operational Limitations:**
+  - All Bhimavaram (`22` assets) and Palakollu (`10` assets) coordinates, dependencies, repair durations, fleet costs, and fragility thresholds remain **synthetic planning assumptions** pending APSDMA and departmental data/engineering calibration.
+  - Sensitivity/uncertainty perturbation sweeps (`±20%` bounds) are not yet implemented (scoped to **M2.4**).
+  - Linux execution verified `M2.1–M2.3` on ephemeral GitHub-hosted Ubuntu runners; deployment on APSDMA-approved hosting infrastructure and independent VAPT remain prerequisites for operational government use.
+- **Verdict:** **M2.1, M2.2, and M2.3 are Linux-verified** against real OR-Tools `SCIP 10.0.0`, `CBC 2.10.12`, `PostGIS 3.4.3`, `Redis 7`, `Nginx 1.27`, and `Node.js v22.23.5` on `Ubuntu 24.04` (run `50235465214`).
+- **Recommended Next Milestone:** Proceed to **M2.4 (Bounded Sensitivity & Parameter Uncertainty Envelope)** once approved.
