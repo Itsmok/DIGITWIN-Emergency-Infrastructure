@@ -11,7 +11,7 @@
 | :--- | :--- | :--- | :---: | :--- | :---: |
 | **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2 (cross-sector OR flaw), S2.3 (multi-factor degradation), S3.1 (edge `weight` responsiveness), S7.2 (cyclic determinism & `simulation_logs.region` fix) | **COMPLETED & VERIFIED LOCALLY** (`40 passed` pytest incl. 62-matrix Python/JS parity) | Approval | 3–4 dev days |
 | **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2 (hardcoded IDs vs Leaflet overlays), S5.2 (vertex-mean centroids & polygon intersection) | **COMPLETED & VERIFIED LOCALLY** (`45 passed` pytest incl. `70`-matrix JS parity; live Linux PostGIS SQL run pending CI push) | M2.1 | 4–5 dev days |
-| **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2 (`+16.2%` vs `+33.2%` true uplift mismatch), S4.3 (bridge-before-facility makespan delay) | **Yes** (synthetic networks + Linux OR-Tools CBC CI check) | M2.1 | 3–4 dev days |
+| **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2 (`+21.2%` vs `+30.0%` flood / `+23.5%` vs `+25.3%` cyclone uplift), S4.3 (bridge-before-facility makespan `8h` -> `14h`) | **COMPLETED & VERIFIED LOCALLY** (`50 passed` pytest incl. Python/JS optimizer parity; live Linux OR-Tools CBC comparison pending Linux CI) | M2.1 | 3–4 dev days |
 | **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **Yes** (deterministic perturbation sweeps across `T+0h..T+24h`) | M2.1, M2.3 | 2–3 dev days |
 | **M2.5** | **GIS-to-Twin Workspace Activation & Pre-Validation Historical Replay CLI** | S5.2 (imported GIS layers isolated from twin), S6.2 (empirical validation readiness) | **Partially** (replay CLI testable on synthetic JSON; empirical calibration **blocked on district data**) | M2.2, External Data | 3–4 dev days |
 
@@ -39,12 +39,14 @@
   - Live PostgreSQL/PostGIS `ST_Intersects` / `ST_Distance::geography` equivalence assertion is wired via `TEST_POSTGIS_URL`/`DATABASE_URL` and awaits execution on a live PostGIS host (Windows lacks local Postgres/Docker).
 
 ### Milestone M2.3 — Closed-Loop Recovery Uplift & Precedence-Aware Makespan
-- **Targeted Code Changes (`app/core/optimizer.py`, `app/schemas.py`):**
-  1. Re-run `CascadeSimulationEngine` cleanly with `repaired_ids = selected_feasible_ids` per strategy (`bottleneck_cascade`, `life_safety`, `rapid_feasibility`, `balanced`) to compute **exact network-wide net resilience gain (`net_resilience_gain_pct`)** separately from direct repaired asset weight gain (`direct_resilience_gain_pct`), resolving the `+16.2%` vs `+33.2%` reporting distortion (`S4.2`).
-  2. Incorporate access-blocker sequential precedence into makespan (`estimated_total_hours = max(task_finish_hr)` where `finish(i) = repair_time(i) + max(finish(b) for b in blockers(i))`) while keeping optimization deterministic.
-  3. Extend CI verification on Linux to compare greedy heuristic vs OR-Tools `CBC` solution quality (`optimality_gap_pct` diagnostic logged on synthetic benchmark test).
-- **Verification Criteria (Synthetic):**
-  - Unit tests assert `net_resilience_gain_pct == round(res_after - res_before, 1)` across all 4 strategies and precedence-adjusted makespan satisfies `finish(pwr-1) >= repair(trn-3) + repair(pwr-1)`.
+- **Targeted Code Changes (`app/core/graph_engine.py`, `app/core/optimizer.py`, `app/schemas.py`, `app/routers/optimizer.py`, `app/routers/export.py`, `js/app.js`):**
+  1. Captured `last_run_params` (`simulation_context`) on `CascadeSimulationEngine` and fixed `access_blocked_by` propagation for initially shocked assets (`trn-3` -> `pwr-1`).
+  2. Implemented `RecoveryOptimizer._run_closed_loop_uplift()` on an isolated `CascadeSimulationEngine` instance per strategy, outputting disjoint `baseline_resilience_pct`, `post_repair_resilience_pct`, `net_resilience_gain_pct`, `direct_resilience_gain_pct`, `indirect_resilience_gain_pct`, and `indirectly_restored_services_count` across all 4 strategies without double-counting.
+  3. Added discrete precedence + crew/fleet resource-pool scheduler (`_schedule_feasible_tasks`, mirrored in OR-Tools `start_hr`/`big_m` MIP constraints and `js/app.js` `scheduleFeasibleTasksJS`) producing exact `(scheduled_start_hr, scheduled_finish_hr)` timelines and honest `makespan_hours`.
+  4. Added `optimization_status` (`OPTIMAL` / `FEASIBLE_APPROXIMATE` / `HEURISTIC_ALLOCATED` / `INFEASIBLE_UNDER_CONSTRAINTS` / `NOMINAL_NO_REPAIRS_NEEDED`), `is_mathematically_optimal`, explicit suboptimal heuristic labels, and per-action `downstream_services` explanations.
+- **Verification Criteria (Synthetic) — EXECUTED & PASSED (Local + Parity):**
+  - `pytest -v` -> **50 passed** (`test_m23_bhimavaram_cyclone_cat4_closed_loop_uplift`, `test_m23_bridge_precedence_schedule_and_shift_horizon`, `test_m23_infeasible_zero_repair_and_api_schema_compatibility`, `test_m23_heuristic_honesty_and_solver_benchmark`, and `test_m23_python_javascript_optimizer_parity`), plus `node --check` on `js/app.js` and `static/js/app.js`.
+  - Live `SCIP`/`CBC` vs greedy heuristic gap comparison (`test_m23_heuristic_honesty_and_solver_benchmark`) is wired to execute automatically when `ORTOOLS_AVAILABLE=True` on Linux (blocked locally on Windows by `[WinError 4551]`).
 
 ### Milestone M2.4 — Uncertainty & Deterministic Parameter Sensitivity Analysis
 - **Targeted Code Changes (`app/core/graph_engine.py`, `app/routers/simulation.py`, `js/app.js`):**

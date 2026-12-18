@@ -295,11 +295,18 @@ class CascadeSimulationEngine:
             changed = False
 
             for node in sorted_nodes:
+                grouped_edges = incoming_by_node[node]
+                access_edges = grouped_edges.get("ACCESS", [])
+                access_blocked = sorted(u for u, _ in access_edges if prev_state[u]["status"] == "disrupted")
+
                 if node in active_initial_shocks:
-                    next_state[node] = prev_state[node]
+                    cand_shock = dict(prev_state[node])
+                    cand_shock["access_blocked_by"] = access_blocked
+                    if cand_shock != prev_state[node]:
+                        changed = True
+                    next_state[node] = cand_shock
                     continue
 
-                grouped_edges = incoming_by_node[node]
                 cap_hours = max(0, int(self.graph.nodes[node].get("backup_cap_hours", 0)))
                 hours_left = max(0, cap_hours - clamped_hour)
 
@@ -316,8 +323,6 @@ class CascadeSimulationEngine:
                     continue
 
                 # Evaluate physical road/crew ACCESS constraint separately from utility supply classes
-                access_edges = grouped_edges.get("ACCESS", [])
-                access_blocked = sorted(u for u, _ in access_edges if prev_state[u]["status"] == "disrupted")
                 access_factor = 1.0
                 access_impaired: List[str] = []
                 if access_edges:
@@ -459,6 +464,14 @@ class CascadeSimulationEngine:
         disrupted_cnt = sum(1 for n in sorted_nodes if self.graph.nodes[n]["status"] == "disrupted")
 
         result_assets = [dict(self.graph.nodes[n]) for n in sorted_nodes]
+        self.last_run_params = {
+            "initial_disrupted_ids": list(init_set),
+            "time_hour": clamped_hour,
+            "manual_fault_ids": list(manual_fault_set),
+            "repaired_ids": list(repaired_set),
+            "hazard_exposure": hazard_exposure,
+            "config": cfg,
+        }
 
         return {
             "resilience_score": resilience,

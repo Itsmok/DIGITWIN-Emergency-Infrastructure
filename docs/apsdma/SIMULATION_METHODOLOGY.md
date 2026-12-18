@@ -96,15 +96,29 @@ For empty diagnostic regions ($V_{\text{region}} = \emptyset$), $R(t) = 0.0\%$. 
 
 ---
 
-## 5. Recovery Priority & Resource Constraints
-*(Optimizer prioritization unchanged in M2.1; closed-loop post-repair uplift & precedence-aware makespan scoped for M2.3.)*
-Let $C = \{v \in V_{\text{region}} : \text{status}_v \in \{\text{disrupted}, \text{at\_risk}, \text{degraded}\}\}$. For each $i \in C$ with downstream dependent count $D_i$ and downstream criticality sum $\sum_{k \in \text{desc}(i)} w_k$:
+## 5. Recovery Priority, Closed-Loop Uplift & Precedence Constraints (M2.3)
+Let $C = \{v \in V_{\text{region}} : \text{status}_v \in \{\text{disrupted}, \text{at\_risk}, \text{degraded}\}\}$. For each candidate $i \in C$ with criticality weight $w_i$, downstream dependent count $D_i = |\text{desc}(i)|$, direct lost capacity $(100 - \text{cap}_i)$, and downstream criticality sum $\sum_{k \in \text{desc}(i)} w_k$:
 - **`bottleneck_cascade`:** $S_i = 15 w_i + 20 D_i + 6 \sum_{k \in \text{desc}(i)} w_k$
 - **`life_safety`:** $S_i = 15 w_i^2 + \text{bonus}_{\text{sector}} + 10 D_i$ ($\text{bonus} = 40$ for `MED`, $25$ for `WTR`)
 - **`rapid_feasibility`:** $S_i = 1000 \cdot \frac{20 w_i + 15 D_i}{\max(1, d_i \cdot c_i)}$
 - **`balanced`:** $S_i = 20 w_i + 18 D_i + 4 \sum_{k \in \text{desc}(i)} w_k - 1.5 d_i$
 
-**Constraints enforced symmetrically in OR-Tools MIP and Heuristic Solver:**
-- $\sum_{i \in C} r_{i,m} x_i \le \text{Avail}_m \quad \forall m \in \{\text{teams}, \text{techs}, \text{vehicles}, \text{heavy}, \text{pumps}, \text{generators}\}$
-- Shift horizon: $d_i > H_{\text{max\_shift}} \implies x_i = 0$
-- Access precedence: $\forall b \in \text{access\_blocked\_by}(i),\; x_i \le x_b$
+*(Synthetic assumption notice: all repair durations $d_i$, repair costs $c_i$, crew/equipment requirements $r_{i,m}$, and priority coefficients are synthetic planning weights pending utility crew calibration.)*
+
+### Resource, Shift-Horizon & Precedence Constraints
+Enforced symmetrically across OR-Tools MIP (`start_hr` continuous schedule + binary `x[i]`) and heuristic fallback:
+- Resource caps: $\sum_{i \in C} r_{i,m} x_i \le \text{Avail}_m \quad \forall m \in \{\text{teams}, \text{techs}, \text{vehicles}, \text{heavy}, \text{pumps}, \text{generators}\}$
+- Shift horizon & duration bound: $s_i + d_i \cdot x_i \le H_{\text{max\_shift}}$, and $d_i > H_{\text{max\_shift}} \implies x_i = 0$
+- Road/crew access precedence (`big_M`): $\forall b \in \text{access\_blocked\_by}(i) \cap C,\; x_i \le x_b$ and $s_i \ge s_b + d_b x_b - M(1 - x_i)$
+- Discrete precedence + crew/fleet pool makespan: every selected action $i$ receives explicit `(scheduled_start_hr, scheduled_finish_hr)` honoring both upstream `access_blockers` completion and concurrent resource-pool release, yielding true makespan $\text{makespan} = \max_{i \in S} \text{finish}(i)$ rather than naive parallel $\max_i d_i$.
+
+### Closed-Loop Network Resilience Uplift (No Double-Counting)
+Instead of summing only repaired node weights ($w_i \cdot (100 - \text{cap}_i)/100$), M2.3 re-runs an isolated `CascadeSimulationEngine` copy over the exact pre-repair `simulation_context` (`initial_disrupted_ids`, `time_hour`, `manual_fault_ids`, `hazard_exposure`) with $R_{\text{selected}} = \{\text{repaired\_ids}\}$ added:
+$$\Delta R_{\text{net}} = R(V_{\text{after}}) - R(V_{\text{baseline}})$$
+Disjoint partition into direct vs indirect service restoration ($\sum_{i \in R_{\text{selected}}} \neq \text{indirect}$):
+$$\Delta R_{\text{direct}} = \frac{\sum_{i \in R_{\text{selected}}} w_i \cdot \frac{\text{cap}^{\text{after}}_i - \text{cap}^{\text{base}}_i}{100}}{\sum_{v \in V_{\text{region}}} w_v} \times 100, \qquad \Delta R_{\text{indirect}} = \frac{\sum_{j \notin R_{\text{selected}}} w_j \cdot \frac{\text{cap}^{\text{after}}_j - \text{cap}^{\text{base}}_j}{100}}{\sum_{v \in V_{\text{region}}} w_v} \times 100$$
+By construction, $\Delta R_{\text{net}} = \Delta R_{\text{direct}} + \Delta R_{\text{indirect}}$ (within single rounding precision) with **zero double-counting**.
+
+### Solver Optimality Honesty & Infeasibility Classification
+- **`is_mathematically_optimal`:** `True` only when OR-Tools `SCIP`/`CBC` proves `pywraplp.Solver.OPTIMAL`; `False` for `FEASIBLE`, greedy heuristic fallback (`HEURISTIC_ALLOCATED`, explicitly labelled `"Suboptimal / Non-Optimal Fallback"`), or `INFEASIBLE_UNDER_CONSTRAINTS`.
+- **`INFEASIBLE_UNDER_CONSTRAINTS` / `NOMINAL_NO_REPAIRS_NEEDED`:** Explicit optimization status + human-readable `infeasibility_reasons` when candidates exist but zero repairs fit under active crew, equipment, blocker, or shift constraints.

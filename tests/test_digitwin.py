@@ -1575,6 +1575,199 @@ def test_m22_postgis_sql_contract_and_optional_live_equivalence():
             raw.close()
 
 
+def test_m23_bhimavaram_cyclone_cat4_closed_loop_uplift():
+    """M2.3: Verifies closed-loop net resilience uplift matches independent re-simulation with zero double counting."""
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
+
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+
+    # Case 1: Classic Bhimavaram cyclone cat4 root shocks [pwr-2, tel-1, trn-3] + Case 2: Spatial cat4 12km
+    for label, shocks, exp in [
+        ("cat4_root_shocks", ["pwr-2", "tel-1", "trn-3"], None),
+        ("spatial_cat4_12km", None, resolve_spatial_hazard_exposure("cyclone", bhm_a, "bhimavaram", "cat4", 12.0)),
+    ]:
+        use_shocks = exp["shock_ids"] if exp else shocks
+        eng = CascadeSimulationEngine(bhm_a, bhm_e)
+        base_sim = eng.run_simulation(use_shocks, time_hour=0, hazard_exposure=exp)
+        opt = RecoveryOptimizer(base_sim["assets"], eng)
+        plan = opt.solve_recovery_plan()
+
+        feas_ids = [a["asset_id"] for a in plan["actions"] if a["is_feasible"]]
+        indep_after = CascadeSimulationEngine(bhm_a, bhm_e).run_simulation(
+            use_shocks, time_hour=0, repaired_ids=feas_ids, hazard_exposure=exp
+        )
+
+        assert plan["baseline_resilience_pct"] == base_sim["resilience_score"], label
+        assert plan["post_repair_resilience_pct"] == indep_after["resilience_score"], label
+        assert plan["net_resilience_gain_pct"] == round(indep_after["resilience_score"] - base_sim["resilience_score"], 1)
+        assert abs((plan["direct_resilience_gain_pct"] + plan["indirect_resilience_gain_pct"]) - plan["net_resilience_gain_pct"]) <= 0.15
+
+        # Indirect services must only be non-repaired downstream dependents whose capacity actually rose
+        assert plan["indirect_resilience_gain_pct"] >= 0.0
+        for comp in plan["strategy_comparisons"]:
+            assert comp["projected_resilience_gain"] == f"+{comp['net_resilience_gain_pct']}%"
+            assert abs((comp["direct_resilience_gain_pct"] + comp["indirect_resilience_gain_pct"]) - comp["net_resilience_gain_pct"]) <= 0.15
+
+
+def test_m23_bridge_precedence_schedule_and_shift_horizon():
+    """M2.3: Ensures bridge repair trn-3 precedes pwr-1 in schedule windows and constrains shift feasibility."""
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
+
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+
+    eng = CascadeSimulationEngine(bhm_a, bhm_e)
+    exp = resolve_spatial_hazard_exposure("cyclone", bhm_a, "bhimavaram", "cat4", 20.0)
+    sim = eng.run_simulation(exp["shock_ids"], time_hour=0, hazard_exposure=exp)
+    opt = RecoveryOptimizer(sim["assets"], eng)
+
+    # With 24h shift window, trn-3 (8h) and downstream pwr-1 (6h) both fit sequentially -> finish at 14h
+    plan_24 = opt.solve_recovery_plan(resources={"teams": 8, "techs": 16, "vehicles": 10, "heavy": 4, "pumps": 4, "generators": 4, "max_shift_hours": 24})
+    by_id_24 = {a["asset_id"]: a for a in plan_24["actions"]}
+    assert by_id_24["trn-3"]["is_feasible"] is True and by_id_24["pwr-1"]["is_feasible"] is True
+    assert by_id_24["pwr-1"]["scheduled_start_hr"] >= by_id_24["trn-3"]["scheduled_finish_hr"]
+    assert by_id_24["pwr-1"]["scheduled_finish_hr"] == 14
+    assert plan_24["estimated_total_hours"] >= 14
+    assert "trn-3" in by_id_24["pwr-1"]["priority_rationale"]
+    assert len(by_id_24["pwr-1"]["downstream_services"]) >= 1
+
+    # Shrink shift horizon to 12h (< 8h + 6h = 14h): trn-3 (8h) fits, pwr-1 (8+6=14h) must NOT fit!
+    plan_12 = opt.solve_recovery_plan(resources={"teams": 8, "techs": 16, "vehicles": 10, "heavy": 4, "pumps": 4, "generators": 4, "max_shift_hours": 12})
+    by_id_12 = {a["asset_id"]: a for a in plan_12["actions"]}
+    assert by_id_12["trn-3"]["is_feasible"] is True
+    assert by_id_12["pwr-1"]["is_feasible"] is False
+    assert plan_12["estimated_total_hours"] <= 12
+
+
+def test_m23_infeasible_zero_repair_and_api_schema_compatibility():
+    """M2.3: Explicit infeasibility diagnostics, already-restored nominal state, and REST/export integration."""
+    from fastapi.testclient import TestClient
+    from main import app
+
+    client = TestClient(app)
+
+    # 1. Infeasible shift (1h < min 2h repair)
+    res_inf = client.post("/api/v1/optimizer/solve?scenario_id=flood&region=bhimavaram&max_shift_hours=1")
+    assert res_inf.status_code == 200
+    body_inf = res_inf.json()
+    assert body_inf["optimization_status"] == "INFEASIBLE_UNDER_CONSTRAINTS"
+    assert body_inf["is_mathematically_optimal"] is False
+    assert body_inf["feasible_actions_count"] == 0
+    assert len(body_inf["infeasibility_reasons"]) >= 1
+    assert body_inf["net_resilience_gain_pct"] == 0.0
+
+    # 2. Zero repairs needed (normal nominal state)
+    res_nom = client.post("/api/v1/optimizer/solve?scenario_id=normal&region=bhimavaram")
+    assert res_nom.status_code == 200
+    body_nom = res_nom.json()
+    assert body_nom["optimization_status"] == "NOMINAL_NO_REPAIRS_NEEDED"
+    assert body_nom["total_actions_queued"] == 0 and body_nom["estimated_total_hours"] == 0
+
+    # 3. Compare endpoint exposes net/direct/indirect closed-loop uplift fields cleanly
+    res_cmp = client.post("/api/v1/optimizer/compare?scenario_id=flood&region=bhimavaram")
+    assert res_cmp.status_code == 200
+    for c in res_cmp.json()["strategy_comparisons"]:
+        assert "net_resilience_gain_pct" in c and "direct_resilience_gain_pct" in c and "indirect_resilience_gain_pct" in c
+
+
+def test_m23_heuristic_honesty_and_solver_benchmark():
+    """M2.3: Heuristic never claims optimality; compares CBC/SCIP vs heuristic when OR-Tools native lib is permitted."""
+    from app.core.optimizer import ORTOOLS_AVAILABLE
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
+
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+
+    eng = CascadeSimulationEngine(bhm_a, bhm_e)
+    exp = resolve_spatial_hazard_exposure("cyclone", bhm_a, "bhimavaram", "cat4", 12.0)
+    sim = eng.run_simulation(exp["shock_ids"], time_hour=0, hazard_exposure=exp)
+    opt = RecoveryOptimizer(sim["assets"], eng)
+
+    h_plan = opt.solve_recovery_plan(force_heuristic=True)
+    assert h_plan["is_mathematically_optimal"] is False
+    assert "Suboptimal" in h_plan["solver_engine"]
+
+    if ORTOOLS_AVAILABLE:
+        mip_plan = opt.solve_recovery_plan(force_heuristic=False)
+        assert mip_plan["is_mathematically_optimal"] is True
+        assert mip_plan["optimization_status"] == "OPTIMAL"
+        mip_score = sum(a["restoration_score"] for a in mip_plan["actions"] if a["is_feasible"])
+        heur_score = sum(a["restoration_score"] for a in h_plan["actions"] if a["is_feasible"])
+        assert mip_score >= heur_score - 1e-6
+
+
+def test_m23_python_javascript_optimizer_parity():
+    """M2.3: Verifies 100% parity between Python heuristic optimizer and js/app.js scoreAndAllocateLocalStrategy."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    from app.core.spatial_hazard import resolve_spatial_hazard_exposure
+
+    node_bin = shutil.which("node") or (
+        r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe"
+        if os.path.exists(r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe")
+        else None
+    )
+    if not node_bin:
+        pytest.skip("Node.js runtime not found for JS optimizer parity verification")
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js_path = os.path.join(root, "js", "app.js")
+    static_js_path = os.path.join(root, "static", "js", "app.js")
+    with open(js_path, "r", encoding="utf-8") as f1, open(static_js_path, "r", encoding="utf-8") as f2:
+        assert f1.read() == f2.read()
+
+    js_opt_runner = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  window: { location: { hostname: 'localhost', origin: 'http://localhost:8000', protocol: 'http:' } },
+  document: { getElementById: () => null, addEventListener: () => {}, querySelectorAll: () => [] },
+  console, setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {} },
+  navigator: { onLine: true }
+};
+vm.createContext(sandbox);
+vm.runInContext(
+  src + '\nthis.__optCases = function(cases) { const out = {}; for (const c of cases) { state.activeScenario = c.scenario; state.activeRegion = c.region; state.cycloneSeverity = c.sev; state.cycloneSurgeKm = c.surge; state.simTime = c.hour; state.activeStrategy = c.strat; state.resources = { ...c.resources }; state.manualFaultIds = new Set(); state.repairedIds = new Set(); const snap = evaluateScenarioSnapshot(c.hour); state.assets = snap.assets; state.edges = snap.edges; const regAssets = state.assets.filter(a => a.region === c.region); const cands = regAssets.filter(a => a.status === "disrupted" || a.status === "at_risk" || a.status === "degraded"); const res = scoreAndAllocateLocalStrategy(cands, c.resources, c.strat); out[c.key] = { feasibleIds: res.actions.filter(x => x.is_feasible).map(x => [x.asset_id, x.scheduled_start_hr, x.scheduled_finish_hr]), makespan: res.estHours, netGain: res.uplift.net_resilience_gain_pct, directGain: res.uplift.direct_resilience_gain_pct, indirectGain: res.uplift.indirect_resilience_gain_pct }; } return out; };',
+  sandbox
+);
+console.log(JSON.stringify(sandbox.__optCases(JSON.parse(process.argv[2]))));
+"""
+    resources = {"teams": 6, "techs": 12, "vehicles": 8, "heavy": 3, "pumps": 4, "generators": 4, "max_shift_hours": 24}
+    cases = [
+        {"key": "bhm_flood", "region": "bhimavaram", "scenario": "flood", "sev": "cat4", "surge": 12, "hour": 0, "strat": "bottleneck_cascade", "resources": resources},
+        {"key": "bhm_cyc20", "region": "bhimavaram", "scenario": "cyclone", "sev": "cat4", "surge": 20, "hour": 0, "strat": "bottleneck_cascade", "resources": resources},
+        {"key": "pk_flood", "region": "palakollu", "scenario": "flood", "sev": "cat4", "surge": 12, "hour": 2, "strat": "life_safety", "resources": resources},
+    ]
+
+    js_raw = subprocess.check_output([node_bin, "-e", js_opt_runner, js_path, json.dumps(cases)], text=True)
+    js_out = json.loads(js_raw)
+
+    for c in cases:
+        assets = [a for a in SEED_ASSETS if a["region"] == c["region"]]
+        ids = {a["id"] for a in assets}
+        edges = [e for e in SEED_EDGES if e["from_asset_id"] in ids and e["to_asset_id"] in ids]
+        eng = CascadeSimulationEngine(assets, edges)
+        exp = resolve_spatial_hazard_exposure(c["scenario"], assets, region=c["region"], cyclone_severity=c["sev"], surge_radius_km=c["surge"])
+        sim = eng.run_simulation(exp["shock_ids"], time_hour=c["hour"], hazard_exposure=exp)
+        py_plan = RecoveryOptimizer(sim["assets"], eng).solve_recovery_plan(resources=c["resources"], strategy=c["strat"], force_heuristic=True)
+        py_feas = [[a["asset_id"], a["scheduled_start_hr"], a["scheduled_finish_hr"]] for a in py_plan["actions"] if a["is_feasible"]]
+        j = js_out[c["key"]]
+        assert py_feas == j["feasibleIds"], f"Schedule mismatch on {c['key']}: py={py_feas} js={j['feasibleIds']}"
+        assert py_plan["estimated_total_hours"] == j["makespan"], f"Makespan mismatch on {c['key']}"
+        assert py_plan["net_resilience_gain_pct"] == j["netGain"], f"Net gain mismatch on {c['key']}"
+        assert py_plan["direct_resilience_gain_pct"] == j["directGain"], f"Direct gain mismatch on {c['key']}"
+        assert py_plan["indirect_resilience_gain_pct"] == j["indirectGain"], f"Indirect gain mismatch on {c['key']}"
+
+
+
 
 
 

@@ -101,9 +101,13 @@ class OptimizationAction(BaseModel):
     recommended_action: str
     restoration_score: float
     downstream_beneficiaries_count: int
+    downstream_services: List[str] = Field(default_factory=list)
+    direct_lost_capacity_pct: Optional[float] = None
     repair_time_hrs: int
     repair_cost: int
     cost_efficiency_ratio: float
+    scheduled_start_hr: Optional[int] = None
+    scheduled_finish_hr: Optional[int] = None
     required_teams: int = 1
     required_techs: int = 1
     required_vehicles: int = 1
@@ -122,6 +126,15 @@ class OptimizationResponse(BaseModel):
     estimated_total_hours: int
     solver_engine: str
     active_strategy: str
+    optimization_status: Optional[str] = None
+    is_mathematically_optimal: Optional[bool] = None
+    infeasibility_reasons: List[str] = Field(default_factory=list)
+    baseline_resilience_pct: Optional[float] = None
+    post_repair_resilience_pct: Optional[float] = None
+    net_resilience_gain_pct: Optional[float] = None
+    direct_resilience_gain_pct: Optional[float] = None
+    indirect_resilience_gain_pct: Optional[float] = None
+    indirectly_restored_services_count: Optional[int] = None
     allocated_resources: Dict[str, int]
     remaining_resources: Dict[str, int]
     actions: List[OptimizationAction]

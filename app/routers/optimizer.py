@@ -57,6 +57,13 @@ def _build_optimizer_for_query(
     ]
 
     engine = CascadeSimulationEngine(assets_raw, scoped_edges)
+    sim_ctx = {
+        "initial_disrupted_ids": list(disruptions),
+        "time_hour": time_hour,
+        "manual_fault_ids": list(manual_fault_list),
+        "repaired_ids": list(rep_list),
+        "hazard_exposure": hazard_exposure,
+    }
     sim_result = engine.run_simulation(
         initial_disrupted_ids=disruptions,
         time_hour=time_hour,
@@ -64,7 +71,7 @@ def _build_optimizer_for_query(
         repaired_ids=rep_list,
         hazard_exposure=hazard_exposure,
     )
-    return RecoveryOptimizer(sim_result["assets"], engine)
+    return RecoveryOptimizer(sim_result["assets"], engine, simulation_context=sim_ctx)
 
 
 @router.post("/solve", response_model=OptimizationResponse)

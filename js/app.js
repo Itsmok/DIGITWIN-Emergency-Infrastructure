@@ -1062,13 +1062,14 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
   );
   const shocks = spatial.shocks;
   const shockMap = new Map(shocks);
+  const effectiveRepairedSet = new Set([...state.repairedIds, ...((customConfig && customConfig.extraRepairedIds) || [])]);
   const activeShocks = new Set();
 
   shocks.forEach(([id]) => {
-    if (!state.repairedIds.has(id)) activeShocks.add(id);
+    if (!effectiveRepairedSet.has(id)) activeShocks.add(id);
   });
   state.manualFaultIds.forEach(id => {
-    if (!state.repairedIds.has(id)) activeShocks.add(id);
+    if (!effectiveRepairedSet.has(id)) activeShocks.add(id);
   });
 
   // 1. Initialize synchronous double-buffered snapshot state
@@ -1114,12 +1115,22 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
     let changed = false;
 
     assetsInScope.forEach(asset => {
+      const grouped = incomingByNode[asset.id];
+      const accessEdges = grouped.ACCESS || [];
+      const accessBlocked = accessEdges
+        .filter(e => prevState[e.fromId] && prevState[e.fromId].status === 'disrupted')
+        .map(e => e.fromId)
+        .sort();
+
       if (activeShocks.has(asset.id)) {
-        nextState[asset.id] = prevState[asset.id];
+        const prevShock = prevState[asset.id];
+        const prevAccessJson = JSON.stringify(prevShock.access_blocked_by);
+        const curAccessJson = JSON.stringify(accessBlocked);
+        if (prevAccessJson !== curAccessJson) changed = true;
+        nextState[asset.id] = { ...prevShock, access_blocked_by: accessBlocked };
         return;
       }
 
-      const grouped = incomingByNode[asset.id];
       const capHours = Math.max(0, parseInt(asset.backup_cap_hours || 0, 10));
       const hoursLeft = Math.max(0, capHours - clampedHour);
 
@@ -1136,11 +1147,6 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
         return;
       }
 
-      const accessEdges = grouped.ACCESS || [];
-      const accessBlocked = accessEdges
-        .filter(e => prevState[e.fromId] && prevState[e.fromId].status === 'disrupted')
-        .map(e => e.fromId)
-        .sort();
       let accessFactor = 1.0;
       let accessImpaired = [];
       if (accessEdges.length > 0) {
@@ -1178,7 +1184,7 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
           if (hoursLeft > 0 && cfg.backupProtectedClasses.has(sclass) && res.rawAvail < cfg.backupCapacityFloor - 1e-9) {
             effAvail = Math.max(res.rawAvail, cfg.backupCapacityFloor);
             usedBackup = true;
-          } else if (state.repairedIds.has(asset.id) && res.rawAvail < cfg.bypassCapacityFloor - 1e-9) {
+          } else if (effectiveRepairedSet.has(asset.id) && res.rawAvail < cfg.bypassCapacityFloor - 1e-9) {
             effAvail = Math.max(res.rawAvail, cfg.bypassCapacityFloor);
             usedBypass = true;
           }
@@ -1397,21 +1403,160 @@ async function fetchOptimizationPlan() {
   runLocalOptimization();
 }
 
+function computeNetworkResiliencePctJS(assets) {
+  const totalW = assets.reduce((s, a) => s + Math.max(1, a.criticality || 3), 0);
+  if (totalW <= 0) return 0.0;
+  const weightedH = assets.reduce((s, a) => {
+    const cap = Math.max(0.0, Math.min(100.0, a.operational_capacity !== undefined ? a.operational_capacity : 100.0));
+    return s + Math.max(1, a.criticality || 3) * (cap / 100.0);
+  }, 0.0);
+  return roundHalfEven1(Math.max(0.0, Math.min(100.0, (weightedH / totalW) * 100.0)));
+}
+
+function scheduleFeasibleTasksJS(scored, feasibleAssetIds, avail, maxShiftHours) {
+  const selected = scored.filter(it => feasibleAssetIds.has(it.asset_id));
+  if (selected.length === 0) return { windows: {}, makespan: 0 };
+
+  const blockerFreq = {};
+  selected.forEach(it => {
+    blockerFreq[it.asset_id] = selected.filter(o => (o.access_blockers || []).includes(it.asset_id)).length;
+  });
+  let remaining = [...selected].sort((a, b) => {
+    if (blockerFreq[a.asset_id] !== blockerFreq[b.asset_id]) return blockerFreq[b.asset_id] - blockerFreq[a.asset_id];
+    if (a.restoration_score !== b.restoration_score) return b.restoration_score - a.restoration_score;
+    if (a.repair_time_hrs !== b.repair_time_hrs) return a.repair_time_hrs - b.repair_time_hrs;
+    return a.asset_id < b.asset_id ? -1 : 1;
+  });
+
+  const pool = { ...avail };
+  let running = [];
+  const finished = {};
+  let t = 0;
+  const limitT = Math.max(maxShiftHours, selected.reduce((s, it) => s + it.repair_time_hrs, 0));
+
+  while ((remaining.length > 0 || running.length > 0) && t <= limitT) {
+    const stillRunning = [];
+    running.forEach(job => {
+      if (job.finish <= t) {
+        const it = job.item;
+        pool.teams += it.required_teams;
+        pool.techs += it.required_techs;
+        pool.vehicles += it.required_vehicles;
+        pool.heavy += it.required_heavy;
+        pool.pumps += it.required_pumps;
+        pool.generators += it.required_generators;
+      } else {
+        stillRunning.push(job);
+      }
+    });
+    running = stillRunning;
+
+    const nextRemaining = [];
+    remaining.forEach(item => {
+      const blockersInPlan = (item.access_blockers || []).filter(b => feasibleAssetIds.has(b));
+      const blockersDone = blockersInPlan.every(b => finished[b] && finished[b][1] <= t);
+      const fitsPool = (
+        item.required_teams <= pool.teams &&
+        item.required_techs <= pool.techs &&
+        item.required_vehicles <= pool.vehicles &&
+        item.required_heavy <= pool.heavy &&
+        item.required_pumps <= pool.pumps &&
+        item.required_generators <= pool.generators
+      );
+      if (blockersDone && fitsPool) {
+        const fin = t + item.repair_time_hrs;
+        finished[item.asset_id] = [t, fin];
+        pool.teams -= item.required_teams;
+        pool.techs -= item.required_techs;
+        pool.vehicles -= item.required_vehicles;
+        pool.heavy -= item.required_heavy;
+        pool.pumps -= item.required_pumps;
+        pool.generators -= item.required_generators;
+        running.push({ item, finish: fin });
+      } else {
+        nextRemaining.push(item);
+      }
+    });
+    remaining = nextRemaining;
+    if (remaining.length === 0 && running.length === 0) break;
+    if (running.length > 0) t = Math.min(...running.map(j => j.finish));
+    else break;
+  }
+
+  const makespan = Object.values(finished).reduce((m, [, fin]) => Math.max(m, fin), 0);
+  return { windows: finished, makespan };
+}
+
+function evaluateClosedLoopUpliftJS(baseRegionAssets, repairedAssetIds) {
+  const baseResilience = computeNetworkResiliencePctJS(baseRegionAssets);
+  if (!repairedAssetIds || repairedAssetIds.length === 0) {
+    return {
+      baseline_resilience_pct: baseResilience,
+      post_repair_resilience_pct: baseResilience,
+      net_resilience_gain_pct: 0.0,
+      direct_resilience_gain_pct: 0.0,
+      indirect_resilience_gain_pct: 0.0,
+      direct_restored_count: 0,
+      indirectly_restored_services_count: 0
+    };
+  }
+  const repSet = new Set(repairedAssetIds);
+  const afterSnap = evaluateScenarioSnapshot(state.simTime, { extraRepairedIds: repairedAssetIds });
+  const afterRegionAssets = state.activeRegion === 'all'
+    ? afterSnap.assets
+    : afterSnap.assets.filter(a => a.region === state.activeRegion);
+
+  const totalW = baseRegionAssets.reduce((s, a) => s + Math.max(1, a.criticality || 3), 0) || 1;
+  const baseCaps = {};
+  baseRegionAssets.forEach(a => { baseCaps[a.id] = a.operational_capacity !== undefined ? a.operational_capacity : 100.0; });
+  const afterCaps = {};
+  afterRegionAssets.forEach(a => { afterCaps[a.id] = a.operational_capacity !== undefined ? a.operational_capacity : 100.0; });
+
+  let directWDelta = 0.0;
+  let indirectWDelta = 0.0;
+  let indirectCnt = 0;
+
+  baseRegionAssets.forEach(a => {
+    const w = Math.max(1, a.criticality || 3);
+    const deltaCap = (afterCaps[a.id] !== undefined ? afterCaps[a.id] : baseCaps[a.id]) - baseCaps[a.id];
+    if (repSet.has(a.id)) {
+      directWDelta += w * (deltaCap / 100.0);
+    } else {
+      indirectWDelta += w * (deltaCap / 100.0);
+      if (deltaCap > 0.05) indirectCnt += 1;
+    }
+  });
+
+  const afterRes = computeNetworkResiliencePctJS(afterRegionAssets);
+  return {
+    baseline_resilience_pct: baseResilience,
+    post_repair_resilience_pct: afterRes,
+    net_resilience_gain_pct: roundHalfEven1(afterRes - baseResilience),
+    direct_resilience_gain_pct: roundHalfEven1((directWDelta / totalW) * 100.0),
+    indirect_resilience_gain_pct: roundHalfEven1((indirectWDelta / totalW) * 100.0),
+    direct_restored_count: repairedAssetIds.length,
+    indirectly_restored_services_count: indirectCnt
+  };
+}
+
 function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
-  const allRegionAssets = state.assets.filter(a => a.region === state.activeRegion);
+  const allRegionAssets = state.assets.filter(a => state.activeRegion === 'all' || a.region === state.activeRegion);
   const disruptedIds = new Set(allRegionAssets.filter(a => a.status === 'disrupted').map(a => a.id));
-  const totalWeight = allRegionAssets.reduce((acc, a) => acc + (a.criticality || 3), 0) || 1;
   const maxShiftHours = Math.max(1, parseInt(avail.max_shift_hours || 24, 10));
 
-  const allocated = { teams: 0, techs: 0, vehicles: 0, heavy: 0, pumps: 0, generators: 0 };
+  let allocated = { teams: 0, techs: 0, vehicles: 0, heavy: 0, pumps: 0, generators: 0 };
 
-  const scored = candidates.map(a => {
-    const downstream = getDownstreamBeneficiaries(a.id);
+  const scored = [...candidates].sort((x, y) => (x.id < y.id ? -1 : 1)).map(a => {
+    const downstream = getDownstreamBeneficiaries(a.id).sort();
     const downstreamCount = downstream.length;
     let downstreamCritSum = 0;
+    const downstreamServices = [];
     downstream.forEach(dId => {
       const d = state.assets.find(item => item.id === dId);
-      if (d) downstreamCritSum += (d.criticality || 3);
+      if (d) {
+        downstreamCritSum += (d.criticality || 3);
+        if (downstreamServices.length < 8) downstreamServices.push(`${d.name} (${d.sector})`);
+      }
     });
 
     const crit = a.criticality || 3;
@@ -1449,7 +1594,7 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
       reqVehicles = nm.includes('depot') ? 2 : 1;
     }
 
-    const accessBlockers = (a.access_blocked_by || []).filter(bId => disruptedIds.has(bId) && bId !== a.id);
+    const accessBlockers = (a.access_blocked_by || []).filter(bId => disruptedIds.has(bId) && bId !== a.id).sort();
 
     return {
       asset_id: a.id,
@@ -1457,12 +1602,14 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
       sector: a.sector,
       region: a.region,
       criticality: crit,
-      lost_capacity_pct: Math.max(0, 100 - cap),
-      restoration_score: Math.round(score * 10) / 10,
+      lost_capacity_pct: roundHalfEven1(Math.max(0, 100 - cap)),
+      direct_lost_capacity_pct: roundHalfEven1(Math.max(0, 100 - cap)),
+      restoration_score: roundHalfEven1(score),
       downstream_beneficiaries_count: downstreamCount,
+      downstream_services: downstreamServices,
       repair_time_hrs: hours,
       repair_cost: cost,
-      cost_efficiency_ratio: Math.round((score / cost) * 10) / 10,
+      cost_efficiency_ratio: Math.round((score / cost) * 100) / 100,
       recommended_action: `Dispatch Restoration Unit to ${a.name}`,
       required_teams: reqTeams,
       required_techs: reqTechs,
@@ -1471,11 +1618,10 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
       required_pumps: reqPumps,
       required_generators: reqGenerators,
       access_blockers: accessBlockers,
-      priority_rationale: getAssetPriorityRationale(a, downstreamCount, strat)
+      priority_rationale: getAssetPriorityRationale(a, downstreamCount, strat, accessBlockers)
     };
   });
 
-  // Sort candidate order: bridges that unblock damaged assets evaluated early alongside score
   const blockerCounts = {};
   scored.forEach(item => {
     item.access_blockers.forEach(bId => { blockerCounts[bId] = (blockerCounts[bId] || 0) + 1; });
@@ -1485,15 +1631,19 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
     const ba = blockerCounts[a.asset_id] || 0;
     const bb = blockerCounts[b.asset_id] || 0;
     if (ba !== bb) return bb - ba;
-    return b.restoration_score - a.restoration_score;
+    if (a.restoration_score !== b.restoration_score) return b.restoration_score - a.restoration_score;
+    return a.asset_id < b.asset_id ? -1 : 1;
   });
 
   const candidateIds = new Set(scored.map(s => s.asset_id));
   const scheduledIds = new Set();
+  const earliestFinish = {};
 
   scored.forEach(item => {
-    const unmetBlocker = item.access_blockers.find(b => candidateIds.has(b) && !scheduledIds.has(b));
-    const overShift = item.repair_time_hrs > maxShiftHours;
+    const blockerInScope = item.access_blockers.filter(b => candidateIds.has(b));
+    const unmetBlocker = blockerInScope.find(b => !scheduledIds.has(b));
+    const earliestStart = blockerInScope.reduce((m, b) => Math.max(m, earliestFinish[b] || 0), 0);
+    const overShift = (earliestStart + item.repair_time_hrs) > maxShiftHours;
     const canFit = (
       !unmetBlocker &&
       !overShift &&
@@ -1506,19 +1656,53 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
     );
 
     if (canFit) {
-      item.is_feasible = true;
-      item.blocked_reason = null;
       scheduledIds.add(item.asset_id);
+      earliestFinish[item.asset_id] = earliestStart + item.repair_time_hrs;
       allocated.teams += item.required_teams;
       allocated.techs += item.required_techs;
       allocated.vehicles += item.required_vehicles;
       allocated.heavy += item.required_heavy;
       allocated.pumps += item.required_pumps;
       allocated.generators += item.required_generators;
+    }
+  });
+
+  let { windows, makespan } = scheduleFeasibleTasksJS(scored, scheduledIds, avail, maxShiftHours);
+  const overflowIds = new Set(
+    Array.from(scheduledIds).filter(id => (windows[id] ? windows[id][1] : maxShiftHours + 1) > maxShiftHours)
+  );
+  if (overflowIds.size > 0) {
+    overflowIds.forEach(id => scheduledIds.delete(id));
+    allocated = { teams: 0, techs: 0, vehicles: 0, heavy: 0, pumps: 0, generators: 0 };
+    scored.forEach(it => {
+      if (scheduledIds.has(it.asset_id)) {
+        allocated.teams += it.required_teams;
+        allocated.techs += it.required_techs;
+        allocated.vehicles += it.required_vehicles;
+        allocated.heavy += it.required_heavy;
+        allocated.pumps += it.required_pumps;
+        allocated.generators += it.required_generators;
+      }
+    });
+    const resched = scheduleFeasibleTasksJS(scored, scheduledIds, avail, maxShiftHours);
+    windows = resched.windows;
+    makespan = resched.makespan;
+  }
+
+  scored.forEach(item => {
+    const isFeas = scheduledIds.has(item.asset_id);
+    item.is_feasible = isFeas;
+    if (isFeas) {
+      const win = windows[item.asset_id] || [0, item.repair_time_hrs];
+      item.scheduled_start_hr = win[0];
+      item.scheduled_finish_hr = win[1];
+      item.blocked_reason = null;
     } else {
-      item.is_feasible = false;
+      item.scheduled_start_hr = null;
+      item.scheduled_finish_hr = null;
+      const unmetBlocker = item.access_blockers.find(b => !scheduledIds.has(b));
       const missing = [];
-      if (overShift) missing.push(`Shift>${maxShiftHours}h`);
+      if (item.repair_time_hrs > maxShiftHours || overflowIds.has(item.asset_id)) missing.push(`Shift>${maxShiftHours}h`);
       if (item.required_teams > (avail.teams - allocated.teams)) missing.push('Teams');
       if (item.required_techs > (avail.techs - allocated.techs)) missing.push('Techs');
       if (item.required_vehicles > (avail.vehicles - allocated.vehicles)) missing.push('Vehicles');
@@ -1526,33 +1710,41 @@ function scoreAndAllocateLocalStrategy(candidates, avail, strat) {
       if (item.required_pumps > (avail.pumps - allocated.pumps)) missing.push('Pumps');
       if (item.required_generators > (avail.generators - allocated.generators)) missing.push('Generators');
 
-      if (unmetBlocker) {
-        item.blocked_reason = `Access restricted: Clear ${unmetBlocker} first`;
-      } else {
-        item.blocked_reason = `Missing: ${missing.join(', ') || 'Resource Limit'}`;
-      }
+      item.blocked_reason = unmetBlocker
+        ? `Access restricted: Clear ${unmetBlocker} first`
+        : `Resource limit reached: Missing ${missing.join(', ') || 'Resource Limit'}`;
     }
   });
 
   scored.sort((a, b) => {
     if (a.is_feasible && !b.is_feasible) return -1;
     if (!a.is_feasible && b.is_feasible) return 1;
-    return b.restoration_score - a.restoration_score;
+    const sa = a.scheduled_start_hr !== null ? a.scheduled_start_hr : 9999;
+    const sb = b.scheduled_start_hr !== null ? b.scheduled_start_hr : 9999;
+    if (sa !== sb) return sa - sb;
+    if (a.restoration_score !== b.restoration_score) return b.restoration_score - a.restoration_score;
+    return a.asset_id < b.asset_id ? -1 : 1;
   });
   scored.forEach((item, idx) => { item.priority_rank = idx + 1; });
 
   const feasible = scored.filter(i => i.is_feasible);
-  const restoredWeight = feasible.reduce((acc, i) => acc + (i.criticality * (i.lost_capacity_pct / 100)), 0);
-  const gainPct = Math.round((restoredWeight / totalWeight) * 1000) / 10;
-  const estHours = feasible.reduce((m, i) => Math.max(m, i.repair_time_hrs), 0);
+  const uplift = evaluateClosedLoopUpliftJS(allRegionAssets, feasible.map(f => f.asset_id));
   const estCost = feasible.reduce((acc, i) => acc + i.repair_cost, 0);
 
-  return { actions: scored, allocated, feasibleCount: feasible.length, gainPct, estHours, estCost };
+  return {
+    actions: scored,
+    allocated,
+    feasibleCount: feasible.length,
+    gainPct: uplift.net_resilience_gain_pct,
+    uplift,
+    estHours: makespan,
+    estCost
+  };
 }
 
 function runLocalOptimization() {
   const engineTag = document.getElementById('optimizerEngineTag');
-  const solverLabel = 'DigiTwin Heuristic Priority Knapsack (MIP Formula)';
+  const solverLabel = 'DigiTwin Greedy Heuristic Knapsack (Suboptimal / Non-Optimal Fallback)';
   if (engineTag) engineTag.textContent = solverLabel;
 
   const activeRegionAssets = state.assets.filter(a => a.region === state.activeRegion);
@@ -1572,11 +1764,19 @@ function runLocalOptimization() {
 
   const comparisons = strategyMeta.map(([sid, sname]) => {
     const simOut = scoreAndAllocateLocalStrategy(candidates, avail, sid);
+    const u = simOut.uplift;
     return {
       strategy_id: sid,
       strategy_name: sname,
       restored_assets_count: simOut.feasibleCount,
-      projected_resilience_gain: `+${simOut.gainPct}%`,
+      direct_restored_count: u.direct_restored_count,
+      indirectly_restored_services_count: u.indirectly_restored_services_count,
+      baseline_resilience_pct: u.baseline_resilience_pct,
+      post_repair_resilience_pct: u.post_repair_resilience_pct,
+      net_resilience_gain_pct: u.net_resilience_gain_pct,
+      direct_resilience_gain_pct: u.direct_resilience_gain_pct,
+      indirect_resilience_gain_pct: u.indirect_resilience_gain_pct,
+      projected_resilience_gain: `+${u.net_resilience_gain_pct}%`,
       estimated_repair_hours: `${simOut.estHours} hrs`,
       estimated_cost_k: `$${simOut.estCost}k`
     };
@@ -1585,6 +1785,13 @@ function runLocalOptimization() {
   state.optimizationPlan = {
     actions: primary.actions,
     allocated_resources: primary.allocated,
+    estimated_total_hours: primary.estHours,
+    net_resilience_gain_pct: primary.uplift.net_resilience_gain_pct,
+    direct_resilience_gain_pct: primary.uplift.direct_resilience_gain_pct,
+    indirect_resilience_gain_pct: primary.uplift.indirect_resilience_gain_pct,
+    indirectly_restored_services_count: primary.uplift.indirectly_restored_services_count,
+    is_mathematically_optimal: false,
+    optimization_status: (candidates.length > 0 && primary.feasibleCount === 0) ? 'INFEASIBLE_UNDER_CONSTRAINTS' : (candidates.length === 0 ? 'NOMINAL_NO_REPAIRS_NEEDED' : 'HEURISTIC_ALLOCATED'),
     strategy_comparisons: comparisons,
     solver_engine: solverLabel
   };
@@ -1667,19 +1874,21 @@ function renderResourcePlannerTable(actions, allocated = {}, avail = {}, solverL
   }).join('');
 }
 
-function getAssetPriorityRationale(item, downstreamCount, strat) {
+function getAssetPriorityRationale(item, downstreamCount, strat, accessBlockers = []) {
+  const crit = item.criticality || 3;
+  const blockerNote = accessBlockers.length > 0 ? ` Prerequisite: clear ${accessBlockers.join(', ')} first.` : '';
   if (strat === 'life_safety') {
-    if (item.sector === 'MED') return 'Highest life-safety priority: prevents ICU patient mortality and surgical disruption.';
-    if (item.sector === 'WTR') return 'Essential potable water supply: prevents municipal contamination and feeds hospital dialysis.';
-    return 'Critical infrastructure shielding public safety.';
+    if (item.sector === 'MED') return `Life-safety priority (MED/ICU, tier ${crit}/5): unlocks ${downstreamCount} downstream service(s).${blockerNote}`;
+    if (item.sector === 'WTR') return `Potable water supply priority (tier ${crit}/5): sustains sanitation & feeds ${downstreamCount} service(s).${blockerNote}`;
+    return `Tier-${crit}/5 critical support protecting ${downstreamCount} downstream service(s).${blockerNote}`;
   }
   if (strat === 'rapid_feasibility') {
-    return `Rapid turnaround: restores critical service in ${item.repair_time_hrs || 4}h with minimal resource load.`;
+    return `High recovery velocity (${item.repair_time_hrs || 4}h MTTR, tier ${crit}/5): unlocks ${downstreamCount} service(s).${blockerNote}`;
   }
   if (downstreamCount > 0) {
-    return `Critical systemic bottleneck: unblocks ${downstreamCount} downstream water and medical facilities.`;
+    return `Systemic bottleneck (tier ${crit}/5): unlocks ${downstreamCount} downstream service(s).${blockerNote}`;
   }
-  return `Restores direct service availability for ${item.sector} sector.`;
+  return `Direct service restoration for ${item.sector} (tier ${crit}/5, ${item.repair_time_hrs || 4}h MTTR).${blockerNote}`;
 }
 
 function renderOptimizationTable(actions) {
@@ -1720,6 +1929,7 @@ function renderOptimizationTable(actions) {
         </td>
         <td class="py-3 px-3 text-center">
           ${feasibilityTag}
+          ${item.is_feasible && item.scheduled_start_hr !== null && item.scheduled_start_hr !== undefined ? `<div class="text-[10px] text-cyan-300 font-mono mt-0.5">${item.scheduled_start_hr}h–${item.scheduled_finish_hr}h</div>` : ''}
         </td>
         <td class="py-3 px-3 font-mono font-bold text-cyan-400 text-center">
           ${item.restoration_score}
@@ -1772,8 +1982,9 @@ function renderStrategyComparisonTable(comparisons = null) {
                 ${isActive ? '<span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>' : ''}
               </div>
               <div class="text-lg font-black text-emerald-400">${item.projected_resilience_gain}</div>
+              ${item.direct_resilience_gain_pct !== undefined ? `<div class="text-[9px] text-slate-400 font-mono">Direct +${item.direct_resilience_gain_pct}% • Indirect +${item.indirect_resilience_gain_pct}%</div>` : ''}
               <div class="text-[10px] text-slate-400 font-mono mt-1 flex justify-between">
-                <span>Restores: <strong>${item.restored_assets_count} nodes</strong></span>
+                <span>Repairs: <strong>${item.restored_assets_count}</strong>${item.indirectly_restored_services_count ? ` (+${item.indirectly_restored_services_count} svc)` : ''}</span>
                 <span>${item.estimated_repair_hours}</span>
               </div>
             </div>

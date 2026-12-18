@@ -51,8 +51,15 @@ def _compute_export_bundle(scenario_id: str, region: str, time_hour: int, cyclon
     ]
 
     engine = CascadeSimulationEngine(assets, scoped_edges)
+    sim_ctx = {
+        "initial_disrupted_ids": list(disruptions),
+        "time_hour": time_hour,
+        "manual_fault_ids": [],
+        "repaired_ids": [],
+        "hazard_exposure": hazard_exposure,
+    }
     sim = engine.run_simulation(initial_disrupted_ids=disruptions, time_hour=time_hour, hazard_exposure=hazard_exposure)
-    optimizer = RecoveryOptimizer(sim["assets"], engine)
+    optimizer = RecoveryOptimizer(sim["assets"], engine, simulation_context=sim_ctx)
     plan = optimizer.solve_recovery_plan()
     return scenario_name, sim, plan
 

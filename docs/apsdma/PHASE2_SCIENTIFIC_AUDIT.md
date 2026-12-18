@@ -17,19 +17,19 @@
 
 ## 1. Executive Summary of Findings
 
-| Audit Dimension | Status Summary (Updated Post-M2.2) | Primary Code Evidence |
+| Audit Dimension | Status Summary (Updated Post-M2.3) | Primary Code Evidence |
 | :--- | :--- | :--- |
 | **1. Hazard-to-Asset Spatial Intersection** | **Verified working (M2.2 spatial exposure engine)** — hardcoded IDs replaced with canonical `EPSG:4326` flood polygons (`ST_Intersects` / Python parity) & true-km cyclone radii (`ST_Distance::geography` / Haversine); synced 1:1 with Leaflet overlays; explicit `exposure_only` flag separates spatial exposure from uncalibrated structural damage (**Requires external district data** for plinth heights & depth/wind fragility curves) | `app/core/spatial_hazard.py`, `js/app.js` |
 | **2. Infrastructure Dependency Graph & Cascades** | **Verified working (M2.1 core)** — double-buffered passes, per-service-class (`PWR`/`WTR`/`TEL`/`ACCESS`) rules via `CascadeModelConfig`, valid cycle preservation / **Requires domain expert validation** for feeder `AND`/`OR` overrides | `app/core/graph_engine.py`, `js/app.js` |
 | **3. Edge Capacity & Weight Influence** | **Verified working (M2.1)** — edge `weight` (`0.0–1.0`) drives single-feed retention $1 - w_e(1-a_u)$ & weighted redundant ceiling $\max_e(w_e a_u)$ | `app/core/graph_engine.py`, `js/app.js` |
-| **4. Recovery Optimizer & Resilience Uplift** | **Verified working** (constraints/CBC) / **Partially implemented** (undercounts cascading network uplift; discrete shift makespan — scoped M2.3) | `app/core/optimizer.py` |
+| **4. Recovery Optimizer & Resilience Uplift** | **Verified working locally (M2.3)** — closed-loop cascade uplift separates `direct_resilience_gain_pct` & `indirect_resilience_gain_pct` without double-counting; discrete pool + access-precedence scheduler computes true `(scheduled_start_hr, scheduled_finish_hr)` makespan; heuristic fallback honestly flagged suboptimal (`is_mathematically_optimal=False`); **OR-Tools SCIP/CBC comparison gated on Linux CI** (blocked on local Windows by `[WinError 4551]`) | `app/core/optimizer.py`, `app/schemas.py`, `js/app.js` |
 | **5. Geometry Preservation & Spatial Queries** | **Verified working (M2.2)** — `ST_IsValid`, ring closure & self-intersection rejection (`422`), `ST_PointOnSurface` SQL + scanline interior point, PostGIS `ST_Intersects` & `ST_Distance::geography` queries (`gis_datasets` onboarding to runnable workspaces scoped M2.5) | `app/core/spatial_hazard.py`, `app/core/gis_ingestion.py`, `app/database.py` |
-| **6. Assumptions, Calibration, Uncertainty & Sensitivity** | **Not implemented** (sensitivity scoped M2.4) / **Requires external district data** & **domain expert validation** | `app/core/graph_engine.py`, `app/seed_data.py` |
-| **7. Reproducibility & Output Explainability** | **Verified working (M2.1 + M2.2)** — canonical sorted double-buffered convergence, `simulation_logs.region` fixed, explicit `scientific_notice` & `damage_basis`, 100% Python/JS parity across `70` scenario matrices | `app/core/graph_engine.py`, `app/database.py`, `js/app.js` |
+| **6. Assumptions, Calibration, Uncertainty & Sensitivity** | **Not implemented** (sensitivity scoped M2.4) / **Requires external district data** & **domain expert validation** | `app/core/graph_engine.py`, `app/core/optimizer.py`, `app/seed_data.py` |
+| **7. Reproducibility & Output Explainability** | **Verified working (M2.1–M2.3)** — canonical sorted double-buffered convergence, `simulation_logs.region` fixed, `downstream_services` & priority rationales exposed in UI/exports, `50` passing tests incl. full Python/JS parity | `app/core/graph_engine.py`, `app/core/optimizer.py`, `js/app.js` |
 
-### M2.1 + M2.2 Audit Remediation Summary (Verified Locally)
-- **Resolved:** `S1.1`, `S1.2` (hardcoded shocks & Leaflet visual mismatch eliminated; canonical flood polygons & true-km cyclone radii match UI/backend), `S2.2`, `S2.3`, `S3.1`, `S5.2` (`ST_IsValid` / self-intersection rejection + interior `ST_PointOnSurface`), and `S7.2`.
-- **Remaining:** `M2.3` (closed-loop recovery uplift & precedence makespan), `M2.4` (`±20%` sensitivity bands), and `M2.5` (external district GIS workspace activation & historical replay calibration). Live PostgreSQL/PostGIS SQL execution verified structurally locally (`_FakePgConn`) and prepared for Linux PostGIS verification (`TEST_POSTGIS_URL`) when pushed to CI.
+### M2.1–M2.3 Audit Remediation Summary (Verified Locally)
+- **Resolved:** `S1.1`, `S1.2`, `S2.2`, `S2.3`, `S3.1`, `S4.2` (direct weight undercounting fixed via closed-loop cascade re-run — e.g. Bhimavaram flood `+21.2%` -> `+30.0%` net = `+21.2%` direct + `+8.8%` indirect), `S4.3` (sequential crew/bridge precedence makespan — e.g. cyclone 20km `trn-3 [0->8h]` -> `pwr-1 [8->14h]` raises underestimated `8h` to realistic `14h`), `S5.2`, and `S7.2`.
+- **Remaining:** `M2.4` (`±20%` sensitivity bands), and `M2.5` (external district GIS workspace activation & historical replay calibration). Live OR-Tools `CBC`/`SCIP` comparison & PostgreSQL/PostGIS SQL checks await Linux CI execution (`TEST_POSTGIS_URL` / Linux container) since Windows blocks OR-Tools native DLL (`[WinError 4551]`).
 
 ---
 
