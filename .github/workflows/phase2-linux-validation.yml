@@ -136,6 +136,7 @@ jobs:
             -e DIGITWIN_AUTH_MODE=demo \
             -e REDIS_URL= \
             -e DIGITWIN_REQUIRE_REDIS=false \
+            -e DIGITWIN_RATE_LIMIT_RPM=2000 \
             -e DIGITWIN_EXPOSE_WORKER_PID_FOR_TEST=false \
             -e DIGITWIN_REQUIRE_ORTOOLS=1 \
             -e DIGITWIN_REQUIRE_POSTGIS=1 \
