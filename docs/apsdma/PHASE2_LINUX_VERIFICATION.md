@@ -63,15 +63,15 @@
 
 - **Remaining Scientific & Operational Limitations:**
   - All Bhimavaram (`22` assets) and Palakollu (`10` assets) coordinates, dependencies, repair durations, fleet costs, and fragility thresholds remain **synthetic planning assumptions** pending APSDMA and departmental data/engineering calibration.
-  - Sensitivity/uncertainty perturbation sweeps (`±20%` bounds) are not yet implemented (scoped to **M2.4**).
-  - Linux execution verified `M2.1–M2.3` on ephemeral GitHub-hosted Ubuntu runners; deployment on APSDMA-approved hosting infrastructure and independent VAPT remain prerequisites for operational government use.
-- **Verdict:** **M2.1, M2.2, and M2.3 are Linux-verified** against real OR-Tools `SCIP 10.0.0`, `CBC 2.10.12`, `PostGIS 3.4.3`, `Redis 7`, `Nginx 1.27`, and `Node.js v22.23.5` on `Ubuntu 24.04` (run `50235465214`).
+  - Sensitivity/uncertainty perturbation sweeps (`±20%` bounds) are now implemented locally in **M2.4** with 1:1 Python/JS `ST_PointOnSurface` polygon scaling parity (`57` passing tests), while historical outage replay calibration remains scoped to **M2.5**.
+  - Linux execution verified `M2.1–M2.3` on ephemeral GitHub-hosted Ubuntu runners; `M2.4` Ubuntu CI execution awaits push authorization, and APSDMA-hosted deployment + independent VAPT remain operational prerequisites.
+- **Verdict:** **M2.1, M2.2, and M2.3 are Linux-verified** against real OR-Tools `SCIP 10.0.0`, `Cbc 2.10.12`, `PostGIS 3.4.3`, `Redis 7`, `Nginx 1.27`, and `Node.js v22.23.5` on `Ubuntu 24.04` (run `50235465214`).
 - **Recommended Next Milestone:** Authorize pushing `feat/apsdma-phase2-scientific-validation` to validate **M2.4** on Ubuntu CI before starting `M2.5`.
 
 ---
 
 ## 6. M2.4 Linux Validation Preparation Status (Local Pre-Push Readiness)
 
-- **M2.4 Implementation & Hardening Status:** Verified locally across `56` passing tests (`test_digitwin.py`), `run_bounded_sensitivity_analysis`, `verify_sensitivity_m24()` in `scripts/verify_phase2_linux.py` (SCIP + CBC sensitivity envelope parity, zero-uncertainty identity, seeded batch determinism, infeasible constrained fleet check), and live Nginx HTTPS M2.4 RBAC/422/audit probes added to `.github/workflows/phase2-linux-validation.yml`.
-- **Linux CI Execution Status for M2.4:** **PENDING EXPLICIT PUSH APPROVAL** — Run `50235465214` validated `eb7b6ab` (`M2.1–M2.3`); `M2.4` (`86bd466` + this Linux harness extension) has **not** yet been pushed or executed on `ubuntu-24.04`.
-- **Production Controls Preserved:** Live Compose stack remains at `DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_RATE_LIMIT_RPM=120`, `DIGITWIN_REQUIRE_REDIS=true`, and `DIGITWIN_REQUIRE_ORTOOLS=1` (only the ephemeral single-IP in-container `pytest` CLI sets `DIGITWIN_RATE_LIMIT_RPM=2000` so the 56-test suite does not self-throttle in <3s, while `verify_live_stack.py` still enforces real HTTP `429` at request `#121`).
+- **M2.4 Implementation & Hardening Status:** Verified locally across **`57` passing tests** (`test_digitwin.py`), including exact Python vs JavaScript `ST_PointOnSurface` flood polygon scaling parity across irregular concave polygons with holes and disconnected MultiPolygons (`test_m24_irregular_concave_polygon_hole_and_multipolygon_parity`), `verify_sensitivity_m24()` in `scripts/verify_phase2_linux.py` (`SCIP` + `CBC` sensitivity envelope parity, zero-uncertainty identity, seeded batch determinism, infeasible constrained fleet check), and live Nginx HTTPS M2.4 RBAC/422/audit probes added to `.github/workflows/phase2-linux-validation.yml`.
+- **Linux CI Execution Status for M2.4:** **PENDING EXPLICIT PUSH APPROVAL** — Run `50235465214` validated `eb7b6ab` (`M2.1–M2.3`); `M2.4` (`86bd466`, `2ada73f`, and polygon scaling parity) has **not** yet been pushed or executed on `ubuntu-24.04`.
+- **Production Controls Preserved:** Live Compose stack remains at `DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_RATE_LIMIT_RPM=120`, `DIGITWIN_REQUIRE_REDIS=true`, and `DIGITWIN_REQUIRE_ORTOOLS=1` (only the ephemeral single-IP in-container `pytest` CLI sets `DIGITWIN_RATE_LIMIT_RPM=2000` so the 57-test suite does not self-throttle in `<3s`, while `verify_live_stack.py` still enforces real HTTP `429` at request `#121`).

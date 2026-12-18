@@ -12,7 +12,7 @@
 | **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2, S2.3, S3.1, S7.2 | **COMPLETED & LINUX-VERIFIED** (Run `50235465214`) | Approval | 3–4 dev days |
 | **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2, S5.2 | **COMPLETED & LINUX-VERIFIED** (`PostGIS 3.4.3`, Run `50235465214`) | M2.1 | 4–5 dev days |
 | **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2, S4.3 | **COMPLETED & LINUX-VERIFIED** (`SCIP 10.0.0`, `Cbc 2.10.12`, Run `50235465214`) | M2.1 | 3–4 dev days |
-| **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **COMPLETED & VERIFIED LOCALLY** (`56 passed` pytest incl. Python/JS sensitivity parity) | M2.1, M2.3 | 2–3 dev days |
+| **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **COMPLETED & VERIFIED LOCALLY** (`57 passed` pytest incl. irregular concave hole/MultiPolygon JS parity) | M2.1, M2.3 | 2–3 dev days |
 | **M2.5** | **GIS-to-Twin Workspace Activation & Pre-Validation Historical Replay CLI** | S5.2 (imported GIS layers isolated from twin), S6.2 (empirical validation readiness) | **Partially** (replay CLI testable on synthetic JSON; empirical calibration **blocked on district data**) | M2.2, External Data | 3–4 dev days |
 
 ---
@@ -54,7 +54,7 @@
   2. Implemented end-to-end bounded OAT + deterministic seeded multi-parameter sampling (`run_bounded_sensitivity_analysis`) propagating perturbations through spatial exposure -> double-buffered cascade -> recovery optimizer, computing resilience/makespan envelopes, parameter impact rankings, action selection frequencies, stability indices, rank volatilities, and infeasible counts under `MAX_ALLOWED_SCENARIOS = 80`.
   3. Added RBAC-protected `POST /api/v1/simulation/sensitivity` & `GET /api/v1/simulation/uncertainty-register`, plus Impact Analytics UI tornado chart, robustness tables, and synced `js/app.js` / `static/` client fallback.
 - **Verification Criteria (Synthetic) — EXECUTED & PASSED (Local + Parity):**
-  - `pytest tests/test_digitwin.py -v` -> **56 passed** (`test_m24_uncertainty_register_and_zero_uncertainty_identity`, `test_m24_invalid_bounds_and_computational_cap_rejection`, `test_m24_monotonicity_cascade_spatial_and_seeded_reproducibility`, `test_m24_recommendation_robustness_and_python_javascript_sensitivity_parity`), plus `node --check` and byte-identical `static/` mirrors.
+  - `pytest tests/test_digitwin.py -v` -> **57 passed** (`test_m24_uncertainty_register_and_zero_uncertainty_identity`, `test_m24_invalid_bounds_and_computational_cap_rejection`, `test_m24_monotonicity_cascade_spatial_and_seeded_reproducibility`, `test_m24_recommendation_robustness_and_python_javascript_sensitivity_parity`, `test_m24_irregular_concave_polygon_hole_and_multipolygon_parity`), plus `node --check` and byte-identical `static/` mirrors.
 
 ### Milestone M2.5 — Historical Validation Replay Harness (Gated on District Data)
 - **Deliverables (`scripts/validate_historical.py`, schema JSON template):**

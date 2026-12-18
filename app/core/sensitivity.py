@@ -221,30 +221,42 @@ def _clamp(val: float, lo: float, hi: float) -> float:
 
 
 def _scale_geojson_geometry(geom: Dict[str, Any], scale_factor: float) -> Dict[str, Any]:
-    """Uniformly scales a WGS84 Polygon/MultiPolygon about its interior ST_PointOnSurface equivalent."""
-    if abs(scale_factor - 1.0) <= 1e-9:
+    """
+    Uniformly scales a WGS84 Polygon, MultiPolygon, Feature, or FeatureCollection
+    about each component polygon's interior ST_PointOnSurface equivalent while preserving
+    ring order, holes, coordinate order, and ring closure.
+    """
+    if not geom or abs(scale_factor - 1.0) <= 1e-9:
         return deepcopy(geom)
 
-    clat, clng, _ = representative_point_on_surface(geom)
-    if clat is None or clng is None:
-        return deepcopy(geom)
-
-    def _scale_ring(ring: List[List[float]]) -> List[List[float]]:
-        out = []
-        for pt in ring:
-            lng = _clamp(clng + scale_factor * (float(pt[0]) - clng), -180.0, 180.0)
-            lat = _clamp(clat + scale_factor * (float(pt[1]) - clat), -90.0, 90.0)
-            out.append([round(lng, 6), round(lat, 6)])
-        if out and out[0] != out[-1]:
-            out[-1] = list(out[0])
-        return out
+    def _scale_single_polygon_rings(rings: List[List[List[float]]]) -> List[List[List[float]]]:
+        clat, clng, _ = representative_point_on_surface({"type": "Polygon", "coordinates": rings})
+        if clat is None or clng is None:
+            return deepcopy(rings)
+        scaled_rings: List[List[List[float]]] = []
+        for ring in rings:
+            out: List[List[float]] = []
+            for pt in ring:
+                lng = _clamp(clng + scale_factor * (float(pt[0]) - clng), -180.0, 180.0)
+                lat = _clamp(clat + scale_factor * (float(pt[1]) - clat), -90.0, 90.0)
+                out.append([round(lng, 6), round(lat, 6)])
+            if out and out[0] != out[-1]:
+                out[-1] = list(out[0])
+            scaled_rings.append(out)
+        return scaled_rings
 
     g = deepcopy(geom)
     gtype = g.get("type")
+    if gtype == "Feature":
+        g["geometry"] = _scale_geojson_geometry(g.get("geometry") or {}, scale_factor)
+        return g
+    if gtype == "FeatureCollection":
+        g["features"] = [_scale_geojson_geometry(f, scale_factor) for f in (g.get("features") or [])]
+        return g
     if gtype == "Polygon":
-        g["coordinates"] = [_scale_ring(r) for r in g.get("coordinates", [])]
+        g["coordinates"] = _scale_single_polygon_rings(g.get("coordinates") or [])
     elif gtype == "MultiPolygon":
-        g["coordinates"] = [[_scale_ring(r) for r in poly] for poly in g.get("coordinates", [])]
+        g["coordinates"] = [_scale_single_polygon_rings(poly) for poly in (g.get("coordinates") or [])]
 
     ok, _ = validate_geojson_geometry(g)
     return g if ok else deepcopy(geom)

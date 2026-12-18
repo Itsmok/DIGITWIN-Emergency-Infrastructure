@@ -1009,28 +1009,167 @@ function resolveSpatialHazardExposureJS(scenarioId, assets, region, cycloneSever
 }
 
 /**
- * Scales a GeoJSON Polygon/MultiPolygon around its bounding-box center (local JS M2.4 fallback).
+ * Computes shoelace signed area and area-weighted centroid [lng, lat] for a closed ring.
+ * Matches Python app/core/spatial_hazard.py (_ring_signed_area / _polygon_area_centroid).
+ */
+function ringSignedAreaJS(ring) {
+  let area = 0.0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const x1 = Number(ring[i][0]);
+    const y1 = Number(ring[i][1]);
+    const x2 = Number(ring[i + 1][0]);
+    const y2 = Number(ring[i + 1][1]);
+    area += (x1 * y2) - (x2 * y1);
+  }
+  return 0.5 * area;
+}
+
+function polygonAreaCentroidJS(ring) {
+  let area6 = 0.0;
+  let cx = 0.0;
+  let cy = 0.0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const x0 = Number(ring[i][0]);
+    const y0 = Number(ring[i][1]);
+    const x1 = Number(ring[i + 1][0]);
+    const y1 = Number(ring[i + 1][1]);
+    const cross = (x0 * y1) - (x1 * y0);
+    area6 += cross;
+    cx += (x0 + x1) * cross;
+    cy += (y0 + y1) * cross;
+  }
+  if (Math.abs(area6) <= 1e-14) return null;
+  const factor = 1.0 / (3.0 * area6);
+  return [cx * factor, cy * factor];
+}
+
+function polygonInteriorPointOnSurfaceJS(rings) {
+  if (!rings || !rings.length || !rings[0].length) return [null, null];
+  const outer = rings[0];
+  const cent = polygonAreaCentroidJS(outer);
+  if (cent) {
+    const [cx, cy] = cent;
+    if (
+      pointInRingStatusJS(cx, cy, outer) === 'INSIDE' &&
+      !rings.slice(1).some(h => pointInRingStatusJS(cx, cy, h) === 'INSIDE')
+    ) {
+      return [cy, cx]; // [lat, lng]
+    }
+  }
+
+  // Scanline bisection at horizontal mid-latitudes (identical to Python _polygon_interior_point_on_surface)
+  const ysSet = new Set(outer.map(p => Number(p[1])));
+  const ys = Array.from(ysSet).sort((a, b) => a - b);
+  const midYs = [];
+  if (ys.length >= 2) {
+    midYs.push(0.5 * (ys[0] + ys[ys.length - 1]));
+    for (let i = 0; i < ys.length - 1; i++) {
+      if (ys[i + 1] - ys[i] > 1e-12) {
+        midYs.push(0.5 * (ys[i] + ys[i + 1]));
+      }
+    }
+  }
+
+  let bestSpan = -1.0;
+  let bestPt = null;
+  const polyObj = { type: 'Polygon', coordinates: rings };
+
+  for (let mIdx = 0; mIdx < midYs.length; mIdx++) {
+    const y = midYs[mIdx];
+    const xsCross = [];
+    rings.forEach(ring => {
+      for (let i = 0; i < ring.length - 1; i++) {
+        const x1 = Number(ring[i][0]);
+        const y1 = Number(ring[i][1]);
+        const x2 = Number(ring[i + 1][0]);
+        const y2 = Number(ring[i + 1][1]);
+        if ((y1 <= y && y < y2) || (y2 <= y && y < y1)) {
+          const xInt = x1 + ((y - y1) * (x2 - x1)) / (y2 - y1);
+          xsCross.push(xInt);
+        }
+      }
+    });
+    xsCross.sort((a, b) => a - b);
+    for (let k = 0; k < xsCross.length - 1; k += 2) {
+      const span = xsCross[k + 1] - xsCross[k];
+      if (span > bestSpan) {
+        const xMid = 0.5 * (xsCross[k] + xsCross[k + 1]);
+        if (pointIntersectsGeoJSONJS(y, xMid, polyObj)) {
+          bestSpan = span;
+          bestPt = [y, xMid];
+        }
+      }
+    }
+    if (bestPt && bestSpan > 0 && mIdx === 0) break;
+  }
+
+  if (bestPt) return bestPt;
+  return [Number(outer[0][1]), Number(outer[0][0])];
+}
+
+function representativePointOnSurfaceJS(geom) {
+  if (!geom || !geom.coordinates) return [null, null, geom ? geom.type || '' : ''];
+  const gtype = geom.type || '';
+  const coords = geom.coordinates;
+  if (gtype === 'Point') return [Number(coords[1]), Number(coords[0]), gtype];
+  if (gtype === 'Polygon') {
+    const [lat, lng] = polygonInteriorPointOnSurfaceJS(coords);
+    return [lat, lng, gtype];
+  }
+  if (gtype === 'MultiPolygon') {
+    let bestArea = -1.0;
+    let bestRings = coords[0];
+    coords.forEach(polyRings => {
+      if (polyRings && polyRings[0]) {
+        const area = Math.abs(ringSignedAreaJS(polyRings[0]));
+        if (area > bestArea) {
+          bestArea = area;
+          bestRings = polyRings;
+        }
+      }
+    });
+    const [lat, lng] = polygonInteriorPointOnSurfaceJS(bestRings);
+    return [lat, lng, gtype];
+  }
+  return [null, null, gtype];
+}
+
+/**
+ * Uniformly scales a WGS84 Polygon, MultiPolygon, Feature, or FeatureCollection
+ * around each component polygon's ST_PointOnSurface equivalent, preserving holes, vertex order, and closure.
  */
 function scaleGeoJsonPolygonJS(geom, scaleFactor) {
   if (!geom || Math.abs(scaleFactor - 1.0) <= 1e-9) return geom;
+
+  function scaleSinglePolygonRings(rings) {
+    const [clat, clng] = polygonInteriorPointOnSurfaceJS(rings);
+    if (clat === null || clng === null) return JSON.parse(JSON.stringify(rings));
+    return rings.map(ring => {
+      const out = ring.map(pt => [
+        Math.round(Math.max(-180, Math.min(180, clng + scaleFactor * (Number(pt[0]) - clng))) * 1e6) / 1e6,
+        Math.round(Math.max(-90, Math.min(90, clat + scaleFactor * (Number(pt[1]) - clat))) * 1e6) / 1e6
+      ]);
+      if (out.length > 0 && (out[0][0] !== out[out.length - 1][0] || out[0][1] !== out[out.length - 1][1])) {
+        out[out.length - 1] = [...out[0]];
+      }
+      return out;
+    });
+  }
+
   const g = JSON.parse(JSON.stringify(geom));
-  const rings = g.type === 'Polygon' ? g.coordinates : (g.type === 'MultiPolygon' ? g.coordinates.flat() : []);
-  if (!rings.length || !rings[0].length) return g;
-  const outer = rings[0];
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  outer.forEach(([x, y]) => { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); });
-  const cx = (minX + maxX) / 2.0;
-  const cy = (minY + maxY) / 2.0;
-  const scaleRing = r => {
-    const out = r.map(([x, y]) => [
-      Math.round(Math.max(-180, Math.min(180, cx + scaleFactor * (x - cx))) * 1e6) / 1e6,
-      Math.round(Math.max(-90, Math.min(90, cy + scaleFactor * (y - cy))) * 1e6) / 1e6
-    ]);
-    if (out.length > 0) out[out.length - 1] = [...out[0]];
-    return out;
-  };
-  if (g.type === 'Polygon') g.coordinates = g.coordinates.map(scaleRing);
-  else if (g.type === 'MultiPolygon') g.coordinates = g.coordinates.map(p => p.map(scaleRing));
+  if (g.type === 'Feature') {
+    g.geometry = scaleGeoJsonPolygonJS(g.geometry || {}, scaleFactor);
+    return g;
+  }
+  if (g.type === 'FeatureCollection') {
+    g.features = (g.features || []).map(f => scaleGeoJsonPolygonJS(f, scaleFactor));
+    return g;
+  }
+  if (g.type === 'Polygon') {
+    g.coordinates = scaleSinglePolygonRings(g.coordinates || []);
+  } else if (g.type === 'MultiPolygon') {
+    g.coordinates = (g.coordinates || []).map(poly => scaleSinglePolygonRings(poly));
+  }
   return g;
 }
 
@@ -1103,9 +1242,10 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
   });
 
   let hazardGeo = customConfig?.hazardGeoJson || null;
-  if (!hazardGeo && customConfig?.floodScaleFactor !== undefined && state.activeScenario === 'flood') {
+  if (customConfig?.floodScaleFactor !== undefined && state.activeScenario === 'flood') {
     const fDef = DEFAULT_FLOOD_ZONES_JS[(state.activeRegion || 'bhimavaram').toLowerCase()];
-    if (fDef) hazardGeo = scaleGeoJsonPolygonJS(fDef.geometry, customConfig.floodScaleFactor);
+    const basePoly = hazardGeo || (fDef ? fDef.geometry : null);
+    if (basePoly) hazardGeo = scaleGeoJsonPolygonJS(basePoly, customConfig.floodScaleFactor);
   }
   const surgeOverride = customConfig?.surgeKmOverride !== undefined
     ? customConfig.surgeKmOverride
@@ -2996,6 +3136,7 @@ function runLocalBoundedSensitivity(options = {}) {
 
   function evalSingle(label, pctMap) {
     const customConfig = {};
+    if (options.hazardGeoJson) customConfig.hazardGeoJson = options.hazardGeoJson;
     const resCfg = { ...state.resources };
     if (pctMap.asset_criticality !== undefined) customConfig.assetCriticalityFactor = 1.0 + pctMap.asset_criticality / 100.0;
     if (pctMap.edge_weight !== undefined) customConfig.edgeWeightFactor = 1.0 + pctMap.edge_weight / 100.0;

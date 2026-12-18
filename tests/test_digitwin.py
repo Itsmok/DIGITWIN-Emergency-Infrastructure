@@ -2056,6 +2056,120 @@ console.log(JSON.stringify(sandbox.__runSens(JSON.parse(process.argv[2]))));
         assert js_out["total_scenarios_evaluated"] == py_out["total_scenarios_evaluated"] == 19
 
 
+def test_m24_irregular_concave_polygon_hole_and_multipolygon_parity():
+    """M2.4: Verifies Python/JS ST_PointOnSurface scaling parity on concave polygons with holes and MultiPolygons."""
+    import json
+    import shutil
+    import subprocess
+    from app.core.sensitivity import _scale_geojson_geometry, run_bounded_sensitivity_analysis
+    from app.core.spatial_hazard import (
+        point_intersects_geojson,
+        representative_point_on_surface,
+        validate_geojson_geometry,
+    )
+
+    node_bin = shutil.which("node") or (
+        r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe"
+        if os.path.exists(r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe")
+        else None
+    )
+    if not node_bin:
+        pytest.skip("Node.js runtime not found for irregular polygon JS parity verification")
+
+    # 1. Irregular C-shaped concave polygon where bbox center sits OUTSIDE the concave notch, plus an interior exclusion hole
+    concave_with_hole = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [81.45, 16.50], [81.56, 16.50], [81.56, 16.53], [81.49, 16.53],
+                [81.49, 16.58], [81.56, 16.58], [81.56, 16.61], [81.45, 16.61], [81.45, 16.50],
+            ],
+            [
+                [81.46, 16.545], [81.48, 16.545], [81.48, 16.565], [81.46, 16.565], [81.46, 16.545],
+            ],
+        ],
+    }
+    # 2. Disconnected 2-lobe MultiPolygon spanning western and eastern Bhimavaram assets
+    multipoly = {
+        "type": "MultiPolygon",
+        "coordinates": [
+            [[[81.452, 16.548], [81.498, 16.548], [81.498, 16.602], [81.452, 16.602], [81.452, 16.548]]],
+            [[[81.520, 16.515], [81.555, 16.515], [81.555, 16.550], [81.520, 16.550], [81.520, 16.515]]],
+        ],
+    }
+
+    assert validate_geojson_geometry(concave_with_hole)[0] is True
+    assert validate_geojson_geometry(multipoly)[0] is True
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+
+    js_runner = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  window: { location: { hostname: 'localhost', origin: 'http://localhost:8000', protocol: 'http:' } },
+  document: { getElementById: () => null, addEventListener: () => {}, querySelectorAll: () => [] },
+  console, setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {} },
+  navigator: { onLine: true }
+};
+vm.createContext(sandbox);
+vm.runInContext(
+  src + '\nthis.__polyCheck = function(p) { const out = {}; out.rep = representativePointOnSurfaceJS(p.geom); out.scaledDown = scaleGeoJsonPolygonJS(p.geom, 0.8); out.scaledUp = scaleGeoJsonPolygonJS(p.geom, 1.35); out.hitsDown = p.assets.filter(a => pointIntersectsGeoJSONJS(a.lat, a.lng, out.scaledDown)).map(a => a.id).sort(); out.hitsUp = p.assets.filter(a => pointIntersectsGeoJSONJS(a.lat, a.lng, out.scaledUp)).map(a => a.id).sort(); state.activeScenario = "flood"; state.activeRegion = "bhimavaram"; state.cycloneSeverity = "cat4"; state.cycloneSurgeKm = 12; state.simTime = 0; state.activeStrategy = "bottleneck_cascade"; state.resources = { ...p.resources }; state.manualFaultIds = new Set(); state.repairedIds = new Set(); out.sens = runLocalBoundedSensitivity({ lower_pct: -30.0, upper_pct: 40.0, hazardGeoJson: p.geom }); return out; };',
+  sandbox
+);
+console.log(JSON.stringify(sandbox.__polyCheck(JSON.parse(process.argv[2]))));
+"""
+    resources = {"teams": 6, "techs": 12, "vehicles": 8, "heavy": 3, "pumps": 4, "generators": 4, "max_shift_hours": 24}
+
+    for label, geom in (("concave_with_hole", concave_with_hole), ("multipolygon", multipoly)):
+        py_lat, py_lng, py_type = representative_point_on_surface(geom)
+        py_down = _scale_geojson_geometry(geom, 0.8)
+        py_up = _scale_geojson_geometry(geom, 1.35)
+        assert validate_geojson_geometry(py_down)[0] is True, label
+        assert validate_geojson_geometry(py_up)[0] is True, label
+        assert point_intersects_geojson(py_lat, py_lng, geom) is True, label
+
+        js_res = json.loads(
+            subprocess.check_output(
+                [
+                    node_bin,
+                    "-e",
+                    js_runner,
+                    os.path.join(root, "js", "app.js"),
+                    json.dumps({"geom": geom, "assets": bhm_a, "resources": resources}),
+                ],
+                text=True,
+            )
+        )
+
+        # Representative ST_PointOnSurface matches strictly and lies inside polygon
+        assert abs(js_res["rep"][0] - py_lat) <= 1e-6 and abs(js_res["rep"][1] - py_lng) <= 1e-6, label
+        assert js_res["rep"][2] == py_type
+        assert validate_geojson_geometry(js_res["scaledDown"])[0] is True
+        assert validate_geojson_geometry(js_res["scaledUp"])[0] is True
+        assert js_res["scaledDown"] == py_down, f"Down-scaled geometry mismatch on {label}"
+        assert js_res["scaledUp"] == py_up, f"Up-scaled geometry mismatch on {label}"
+
+        py_hits_down = sorted(a["id"] for a in bhm_a if point_intersects_geojson(a["lat"], a["lng"], py_down))
+        py_hits_up = sorted(a["id"] for a in bhm_a if point_intersects_geojson(a["lat"], a["lng"], py_up))
+        assert js_res["hitsDown"] == py_hits_down, (label, js_res["hitsDown"], py_hits_down)
+        assert js_res["hitsUp"] == py_hits_up, (label, js_res["hitsUp"], py_hits_up)
+
+        py_sens = run_bounded_sensitivity_analysis(
+            bhm_a, bhm_e, scenario_id="flood", region="bhimavaram", time_hour=0,
+            resources=resources, strategy="bottleneck_cascade",
+            lower_pct=-30.0, upper_pct=40.0, hazard_geojson=geom,
+        )
+        assert js_res["sens"]["envelope"]["min_resilience_pct"] == py_sens["envelope"]["min_resilience_pct"], label
+        assert js_res["sens"]["envelope"]["baseline_resilience_pct"] == py_sens["envelope"]["baseline_resilience_pct"], label
+        assert js_res["sens"]["envelope"]["max_resilience_pct"] == py_sens["envelope"]["max_resilience_pct"], label
+
+
 
 
 
