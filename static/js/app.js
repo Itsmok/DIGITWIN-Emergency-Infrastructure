@@ -753,9 +753,75 @@ window.selectRegion = async function(regionId) {
 // ============================================================================
 // SIMULATION ENGINE (DUAL-MODE FASTAPI / CLIENT FALLBACK)
 // ============================================================================
-function isAccessDependencyType(depType) {
+function isAccessDependencyType(depType, serviceClass = null) {
+  if (serviceClass && String(serviceClass).trim().toUpperCase() === 'ACCESS') return true;
   const d = (depType || '').toLowerCase();
-  return d.includes('access') || d.includes('ambulance') || d.includes('repair crew');
+  return d.includes('access') || d.includes('ambulance') || d.includes('repair crew') || d.includes('corridor');
+}
+
+const DEFAULT_CASCADE_CONFIG = {
+  classAggregation: {
+    PWR: 'redundant_or',
+    WTR: 'redundant_or',
+    TEL: 'redundant_or',
+    ACCESS: 'redundant_or',
+    UTILITY: 'redundant_or'
+  },
+  backupProtectedClasses: new Set(['PWR', 'WTR', 'TEL', 'UTILITY']),
+  backupCapacityFloor: 0.50,
+  bypassCapacityFloor: 0.75,
+  redundantMarginCap: 0.95,
+  accessImpactFactor: 0.15,
+  propagateAccessDegradation: false,
+  disruptionThresholdPct: 0.5
+};
+
+function clamp01(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0.0;
+  return Math.max(0.0, Math.min(1.0, n));
+}
+
+function roundHalfEven1(val) {
+  // Matches Python IEEE 754 round(val, 1) (round-half-to-even) to eliminate 0.1% client/server float drift
+  const scaled = val * 10;
+  const fl = Math.floor(scaled);
+  if (Math.abs((scaled - fl) - 0.5) < 1e-9) {
+    return (fl % 2 === 0 ? fl : fl + 1) / 10;
+  }
+  return Math.round(scaled) / 10;
+}
+
+function classifyEdgeServiceClass(edge, fromAsset = null) {
+  const explicit = edge && edge.service_class ? String(edge.service_class).trim().toUpperCase() : '';
+  if (['PWR', 'WTR', 'TEL', 'ACCESS', 'UTILITY'].includes(explicit)) return explicit;
+  const depType = (edge && (edge.dependency_type || edge.type)) || '';
+  if (isAccessDependencyType(depType)) return 'ACCESS';
+  const sec = fromAsset && fromAsset.sector ? String(fromAsset.sector).trim().toUpperCase() : '';
+  if (['PWR', 'WTR', 'TEL'].includes(sec)) return sec;
+  const d = depType.toLowerCase();
+  if (/power|feeder|hvdc|voltage|grid|66kv|microgrid/.test(d)) return 'PWR';
+  if (/water|pump|conduit|pipeline|intake|potable|dialysis|cooling/.test(d)) return 'WTR';
+  if (/fiber|telecom|telemetry|dispatch|comms|cell|mast/.test(d)) return 'TEL';
+  return 'UTILITY';
+}
+
+function evaluateClassRawAvailability(edges, prevAvail, mode, redundantMarginCap) {
+  const impairedIds = edges
+    .filter(e => (prevAvail[e.fromId] !== undefined ? prevAvail[e.fromId] : 1.0) < 0.9999)
+    .map(e => e.fromId)
+    .sort();
+  if (impairedIds.length === 0) return { rawAvail: 1.0, impairedIds: [] };
+
+  if (edges.length === 1 || mode === 'all_required_and') {
+    const retained = edges.map(e => 1.0 - clamp01(e.weight) * (1.0 - clamp01(prevAvail[e.fromId] ?? 1.0)));
+    return { rawAvail: clamp01(Math.min(...retained)), impairedIds };
+  }
+
+  const delivered = edges.map(e => clamp01(e.weight) * clamp01(prevAvail[e.fromId] ?? 1.0));
+  const bestFeed = Math.max(...delivered);
+  if (bestFeed <= 0.0) return { rawAvail: 0.0, impairedIds };
+  return { rawAvail: clamp01(Math.min(redundantMarginCap, bestFeed)), impairedIds };
 }
 
 function getLocalScenarioShocks(scenarioId, region, cycloneSeverity, surgeKm) {
@@ -817,7 +883,10 @@ function getLocalScenarioShocks(scenarioId, region, cycloneSeverity, surgeKm) {
 /**
  * Pure simulation evaluator across an arbitrary time hour (used both live and for analytics curves).
  */
-function evaluateScenarioSnapshot(timeHour) {
+function evaluateScenarioSnapshot(timeHour, customConfig = null) {
+  const cfg = customConfig ? { ...DEFAULT_CASCADE_CONFIG, ...customConfig } : DEFAULT_CASCADE_CONFIG;
+  const clampedHour = Math.max(0, Math.min(24, parseInt(timeHour || 0, 10)));
+
   const simAssets = JSON.parse(JSON.stringify(INITIAL_ASSETS));
   if (state.customIncidents && state.customIncidents.length > 0) {
     state.customIncidents.forEach(inc => {
@@ -826,14 +895,31 @@ function evaluateScenarioSnapshot(timeHour) {
       }
     });
   }
-  const simEdges = JSON.parse(JSON.stringify(INITIAL_EDGES));
+  simAssets.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-  simAssets.forEach(a => {
-    a.status = 'operational';
-    a.operational_capacity = 100.0;
-    a.backup_hours_left = a.backup_cap_hours || 0;
-    a.access_blocked_by = [];
-    delete a.failure_reason;
+  const assetById = {};
+  simAssets.forEach(a => { assetById[a.id] = a; });
+
+  const simEdges = JSON.parse(JSON.stringify(INITIAL_EDGES));
+  const regionFilter = (state.activeRegion && state.activeRegion !== 'all') ? state.activeRegion : null;
+  const assetsInScope = regionFilter
+    ? simAssets.filter(a => a.region === regionFilter)
+    : simAssets;
+  const scopeIdSet = new Set(assetsInScope.map(a => a.id));
+
+  const incomingByNode = {};
+  assetsInScope.forEach(a => { incomingByNode[a.id] = {}; });
+  simEdges.forEach(e => {
+    const u = e.from_asset_id || e.from;
+    const v = e.to_asset_id || e.to;
+    if (!scopeIdSet.has(u) || !scopeIdSet.has(v)) return;
+    const sclass = classifyEdgeServiceClass(e, assetById[u]);
+    e.service_class = sclass;
+    if (!incomingByNode[v][sclass]) incomingByNode[v][sclass] = [];
+    incomingByNode[v][sclass].push({ fromId: u, weight: clamp01(e.weight !== undefined ? e.weight : 1.0) });
+  });
+  Object.values(incomingByNode).forEach(grouped => {
+    Object.values(grouped).forEach(list => list.sort((x, y) => (x.fromId < y.fromId ? -1 : x.fromId > y.fromId ? 1 : 0)));
   });
 
   const shocks = getLocalScenarioShocks(
@@ -842,115 +928,221 @@ function evaluateScenarioSnapshot(timeHour) {
     state.cycloneSeverity,
     parseFloat(state.cycloneSurgeKm) || 12
   );
-  const initialShockSet = new Set(shocks.map(([id]) => id));
+  const shockMap = new Map(shocks);
   const activeShocks = new Set();
 
-  shocks.forEach(([id, reason]) => {
-    if (!state.repairedIds.has(id)) {
-      activeShocks.add(id);
-      const a = simAssets.find(item => item.id === id);
-      if (a) {
-        a.status = 'disrupted';
-        a.operational_capacity = 0.0;
-        a.backup_hours_left = 0;
-        a.failure_reason = reason;
-      }
-    }
+  shocks.forEach(([id]) => {
+    if (!state.repairedIds.has(id)) activeShocks.add(id);
   });
-
   state.manualFaultIds.forEach(id => {
-    if (!state.repairedIds.has(id)) {
-      activeShocks.add(id);
-      const a = simAssets.find(item => item.id === id);
-      if (a) {
-        a.status = 'disrupted';
-        a.operational_capacity = 0.0;
-        a.backup_hours_left = 0;
-        if (!initialShockSet.has(id)) a.failure_reason = 'Manual Operator Fault Injection';
-      }
+    if (!state.repairedIds.has(id)) activeShocks.add(id);
+  });
+
+  // 1. Initialize synchronous double-buffered snapshot state
+  let prevState = {};
+  assetsInScope.forEach(a => {
+    const capHours = Math.max(0, parseInt(a.backup_cap_hours || 0, 10));
+    if (activeShocks.has(a.id)) {
+      const reason = shockMap.get(a.id) || 'Manual Operator Fault Injection';
+      prevState[a.id] = {
+        status: 'disrupted',
+        operational_capacity: 0.0,
+        utility_avail: 0.0,
+        backup_hours_left: 0,
+        failure_reason: reason,
+        dependency_chain: [a.id],
+        access_blocked_by: []
+      };
+    } else {
+      prevState[a.id] = {
+        status: 'operational',
+        operational_capacity: 100.0,
+        utility_avail: 1.0,
+        backup_hours_left: capHours,
+        failure_reason: null,
+        dependency_chain: [],
+        access_blocked_by: []
+      };
     }
   });
 
-  let changed = true;
-  let iters = 0;
-  while (changed && iters < 30) {
-    changed = false;
-    iters++;
+  // 2. Double-buffered fixed-point convergence passes (preserves valid cyclic feedback)
+  const maxIters = Math.max(30, assetsInScope.length + 5);
+  for (let it = 0; it < maxIters; it++) {
+    const prevUtilMap = {};
+    const prevCapMap = {};
+    assetsInScope.forEach(a => {
+      const st = prevState[a.id];
+      prevUtilMap[a.id] = cfg.propagateAccessDegradation ? (st.operational_capacity / 100.0) : st.utility_avail;
+      prevCapMap[a.id] = st.operational_capacity / 100.0;
+    });
 
-    simAssets.forEach(asset => {
-      if (activeShocks.has(asset.id)) return;
-      const incoming = simEdges.filter(e => (e.to_asset_id || e.to) === asset.id);
-      if (incoming.length === 0) return;
+    const nextState = {};
+    let changed = false;
 
-      const utilityEdges = incoming.filter(e => !isAccessDependencyType(e.dependency_type || e.type));
-      const accessEdges = incoming.filter(e => isAccessDependencyType(e.dependency_type || e.type));
+    assetsInScope.forEach(asset => {
+      if (activeShocks.has(asset.id)) {
+        nextState[asset.id] = prevState[asset.id];
+        return;
+      }
 
-      const disruptedAccess = accessEdges
-        .map(e => simAssets.find(a => a.id === (e.from_asset_id || e.from)))
-        .filter(p => p && p.status === 'disrupted');
-      asset.access_blocked_by = disruptedAccess.map(p => p.id);
+      const grouped = incomingByNode[asset.id];
+      const capHours = Math.max(0, parseInt(asset.backup_cap_hours || 0, 10));
+      const hoursLeft = Math.max(0, capHours - clampedHour);
 
-      const brokenUtil = utilityEdges
-        .map(e => simAssets.find(a => a.id === (e.from_asset_id || e.from)))
-        .filter(p => p && p.status === 'disrupted');
-      const degradedUtil = utilityEdges
-        .map(e => simAssets.find(a => a.id === (e.from_asset_id || e.from)))
-        .filter(p => p && (p.status === 'at_risk' || p.status === 'degraded'));
-      const operationalUtil = utilityEdges
-        .map(e => simAssets.find(a => a.id === (e.from_asset_id || e.from)))
-        .filter(p => p && p.status === 'operational');
+      if (Object.keys(grouped).length === 0) {
+        nextState[asset.id] = {
+          status: 'operational',
+          operational_capacity: 100.0,
+          utility_avail: 1.0,
+          backup_hours_left: capHours,
+          failure_reason: null,
+          dependency_chain: [],
+          access_blocked_by: []
+        };
+        return;
+      }
 
-      const cap = asset.backup_cap_hours || 0;
-      const left = Math.max(0, cap - timeHour);
-      asset.backup_hours_left = left;
-
-      if (brokenUtil.length > 0) {
-        if (utilityEdges.length > 1 && operationalUtil.length > 0) {
-          if (asset.status !== 'degraded') {
-            asset.status = 'degraded';
-            asset.operational_capacity = 65.0;
-            asset.failure_reason = `Redundant operation: lost feed from ${brokenUtil[0].name}; operating on secondary supply`;
-            changed = true;
-          }
-        } else if (left > 0) {
-          if (asset.status !== 'at_risk') {
-            asset.status = 'at_risk';
-            asset.operational_capacity = 50.0;
-            asset.failure_reason = `Running on emergency backup reserve (${left}h left); lost upstream ${brokenUtil.map(p => p.name).slice(0, 2).join(', ')}`;
-            changed = true;
-          }
-        } else if (state.repairedIds.has(asset.id)) {
-          if (asset.status !== 'degraded') {
-            asset.status = 'degraded';
-            asset.operational_capacity = 75.0;
-            asset.failure_reason = `Emergency bypass active post-repair; upstream ${brokenUtil[0].name} still offline`;
-            changed = true;
-          }
-        } else {
-          if (asset.status !== 'disrupted') {
-            asset.status = 'disrupted';
-            asset.operational_capacity = 0.0;
-            asset.failure_reason = `Cascading outage: lost upstream ${brokenUtil.map(p => p.name).slice(0, 2).join(', ')} (backup exhausted)`;
-            changed = true;
-          }
-        }
-      } else if (degradedUtil.length > 0) {
-        if (!['at_risk', 'disrupted', 'degraded'].includes(asset.status)) {
-          asset.status = 'degraded';
-          asset.operational_capacity = 80.0;
-          asset.failure_reason = 'Sub-optimal upstream pressure / voltage degradation';
-          changed = true;
-        }
-      } else if (disruptedAccess.length > 0) {
-        if (!['at_risk', 'disrupted', 'degraded'].includes(asset.status)) {
-          asset.status = 'degraded';
-          asset.operational_capacity = 85.0;
-          asset.failure_reason = `Logistics / Crew Access Restricted: ${disruptedAccess[0].name} blocked`;
-          changed = true;
+      const accessEdges = grouped.ACCESS || [];
+      const accessBlocked = accessEdges
+        .filter(e => prevState[e.fromId] && prevState[e.fromId].status === 'disrupted')
+        .map(e => e.fromId)
+        .sort();
+      let accessFactor = 1.0;
+      let accessImpaired = [];
+      if (accessEdges.length > 0) {
+        const accRes = evaluateClassRawAvailability(
+          accessEdges,
+          prevCapMap,
+          cfg.classAggregation.ACCESS || 'redundant_or',
+          cfg.redundantMarginCap
+        );
+        accessImpaired = accRes.impairedIds;
+        if (accessImpaired.length > 0) {
+          accessFactor = 1.0 - clamp01(cfg.accessImpactFactor) * (1.0 - accRes.rawAvail);
         }
       }
+
+      const utilClasses = Object.keys(grouped).filter(c => c !== 'ACCESS').sort();
+      const classResults = {};
+      const impairedSources = [];
+      let usedBackup = false;
+      let usedBypass = false;
+      let limitingClass = null;
+      let limitingRaw = 1.0;
+
+      utilClasses.forEach(sclass => {
+        const aggMode = cfg.classAggregation[sclass] || 'redundant_or';
+        const res = evaluateClassRawAvailability(grouped[sclass], prevUtilMap, aggMode, cfg.redundantMarginCap);
+        if (res.impairedIds.length > 0) impairedSources.push(...res.impairedIds);
+
+        let effAvail = res.rawAvail;
+        if (res.rawAvail < 0.9999) {
+          if (res.rawAvail < limitingRaw) {
+            limitingRaw = res.rawAvail;
+            limitingClass = sclass;
+          }
+          if (hoursLeft > 0 && cfg.backupProtectedClasses.has(sclass) && res.rawAvail < cfg.backupCapacityFloor - 1e-9) {
+            effAvail = Math.max(res.rawAvail, cfg.backupCapacityFloor);
+            usedBackup = true;
+          } else if (state.repairedIds.has(asset.id) && res.rawAvail < cfg.bypassCapacityFloor - 1e-9) {
+            effAvail = Math.max(res.rawAvail, cfg.bypassCapacityFloor);
+            usedBypass = true;
+          }
+        }
+        classResults[sclass] = effAvail;
+      });
+
+      const utilVals = Object.values(classResults);
+      const utilityAvail = utilVals.length > 0 ? Math.min(...utilVals) : 1.0;
+      let combinedCap = roundHalfEven1(Math.max(0.0, Math.min(100.0, utilityAvail * accessFactor * 100.0)));
+
+      const uniqueUtilImp = Array.from(new Set(impairedSources)).sort();
+      const allImp = Array.from(new Set([...uniqueUtilImp, ...accessImpaired])).sort();
+      const chainSet = new Set(allImp);
+      allImp.forEach(p => {
+        (prevState[p]?.dependency_chain || []).forEach(c => chainSet.add(c));
+      });
+      let chain = Array.from(chainSet).sort();
+
+      let newStatus = 'operational';
+      let reason = null;
+      const impNames = uniqueUtilImp.map(p => (assetById[p] ? assetById[p].name : p));
+
+      if (combinedCap <= cfg.disruptionThresholdPct) {
+        combinedCap = 0.0;
+        newStatus = 'disrupted';
+        reason = `Cascading ${limitingClass || 'utility'} outage: lost upstream ${impNames.slice(0, 2).join(', ')}${capHours > 0 && hoursLeft === 0 ? ' (backup depleted)' : ''}`;
+      } else if (usedBypass) {
+        newStatus = 'degraded';
+        reason = `Emergency bypass active post-repair; upstream ${impNames.slice(0, 2).join(', ')} still impaired`;
+      } else if (usedBackup) {
+        newStatus = 'at_risk';
+        reason = `Running on backup reserve (${hoursLeft}h left); lost ${limitingClass || 'utility'} feed from ${impNames.slice(0, 2).join(', ')}`;
+      } else if (combinedCap < 99.95) {
+        newStatus = 'degraded';
+        if (uniqueUtilImp.length === 0 && accessImpaired.length > 0) {
+          const bridgeNames = accessImpaired.map(p => (assetById[p] ? assetById[p].name : p));
+          reason = `Logistics / Crew Access Restricted: ${bridgeNames[0]} blocked`;
+        } else if (limitingClass && (grouped[limitingClass] || []).length > 1 && limitingRaw > 0.0) {
+          reason = `Redundant ${limitingClass} operation (${Math.round(combinedCap)}%): lost ${impNames[0]}; operating on weighted secondary feed`;
+        } else {
+          reason = `Upstream ${limitingClass || 'utility'} degradation / weighted partial loss (${Math.round(combinedCap)}%)`;
+        }
+      } else {
+        combinedCap = 100.0;
+        newStatus = 'operational';
+        reason = null;
+        chain = [];
+      }
+
+      const cand = {
+        status: newStatus,
+        operational_capacity: combinedCap,
+        utility_avail: utilityAvail,
+        backup_hours_left: hoursLeft,
+        failure_reason: reason,
+        dependency_chain: chain,
+        access_blocked_by: accessBlocked
+      };
+
+      const prev = prevState[asset.id];
+      if (
+        !prev ||
+        prev.status !== cand.status ||
+        prev.operational_capacity !== cand.operational_capacity ||
+        prev.failure_reason !== cand.failure_reason ||
+        JSON.stringify(prev.access_blocked_by) !== JSON.stringify(cand.access_blocked_by) ||
+        JSON.stringify(prev.dependency_chain) !== JSON.stringify(cand.dependency_chain)
+      ) {
+        changed = true;
+      }
+      nextState[asset.id] = cand;
     });
+
+    prevState = nextState;
+    if (!changed) break;
   }
+
+  simAssets.forEach(a => {
+    const st = prevState[a.id];
+    if (st) {
+      a.status = st.status;
+      a.operational_capacity = st.operational_capacity;
+      a.backup_hours_left = st.backup_hours_left;
+      a.access_blocked_by = st.access_blocked_by;
+      a.dependency_chain = st.dependency_chain;
+      if (st.failure_reason) a.failure_reason = st.failure_reason;
+      else delete a.failure_reason;
+    } else {
+      a.status = 'operational';
+      a.operational_capacity = 100.0;
+      a.backup_hours_left = a.backup_cap_hours || 0;
+      a.access_blocked_by = [];
+      a.dependency_chain = [];
+      delete a.failure_reason;
+    }
+  });
 
   return { assets: simAssets, edges: simEdges };
 }

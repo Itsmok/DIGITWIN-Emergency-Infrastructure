@@ -1,6 +1,6 @@
 # DIGITWIN – Simulation & Optimization Mathematical Methodology
 
-> **Transparency Principle:** Every equation below corresponds directly to implemented logic in `app/core/graph_engine.py`, `app/core/optimizer.py`, and `js/app.js`. Observed engineering constructs, simplifying assumptions, heuristics, and synthetic parameters are explicitly separated.
+> **Transparency Principle:** Every equation below corresponds directly to implemented logic in `app/core/graph_engine.py`, `app/core/optimizer.py`, and `js/app.js`. Observed engineering constructs, configurable assumptions, heuristics, and synthetic parameters are explicitly separated. Real-world predictive accuracy remains **unvalidated** pending historical district calibration.
 
 ---
 
@@ -8,46 +8,81 @@
 
 | Component | Classification | Implementation Reference |
 | :--- | :--- | :--- |
-| Directed Acyclic Graph representation $G=(V,E)$ | **Established Engineering Method** | NetworkX `DiGraph` verified via `validate_graph_integrity()` |
+| Directed multi-sector dependency graph $G=(V,E)$ with legitimate feedback cycles | **Established Engineering Method** | NetworkX `DiGraph` with `validate_graph_integrity()` |
+| Synchronous double-buffered fixed-point convergence | **Established Engineering Method** | Canonical `sorted(nodes)` pass loop (`max_iterations = max(30, \|V\|+5)`) |
 | Mixed-Integer Linear Program (0–1 Multi-Knapsack + Precedence) | **Established Engineering Method** | `pywraplp.Solver.CreateSolver("SCIP" / "CBC")` in `app/core/optimizer.py` |
-| Discrete degradation tiers (`100%, 85%, 80%, 75%, 65%, 50%, 0%`) | **Simplified Simulation Assumption** | Bounded fixed-point cascade rules in `CascadeSimulationEngine` |
-| Linear hourly fuel/battery depletion (`backup_cap_hours - t`) | **Simplified Simulation Assumption** | `clamped_hour` (`0..24h`) deterministic countdown |
+| Per-service-class aggregation (`PWR`, `WTR`, `TEL`, `ACCESS`) & edge-weight coupling ($w_e$) | **Configurable Synthetic Engineering Model (Requires Domain Validation)** | `CascadeModelConfig` in `app/core/graph_engine.py` |
+| Linear hourly fuel/battery depletion (`backup_cap_hours - t`) & fixed reserve floor (`0.50`) | **Simplified Synthetic Assumption** | `clamped_hour` (`0..24h`) deterministic countdown |
 | Greedy bridge-first fallback knapsack (`!ORTOOLS_AVAILABLE`) | **Heuristic Approximation** | Used transparently when native OR-Tools libraries are unavailable |
-| Asset coordinates, criticality `1..5`, repair costs & durations | **Synthetic Demonstration Parameters** | `[DEMO]` seeded Bhimavaram (22) & Palakollu (10) datasets |
-| Real-world predictive accuracy for Andhra Pradesh infrastructure | **Not Yet Validated** | Awaits historical calibration in Phase 4 of APSDMA Pilot |
+| Asset coordinates, criticality `1..5`, edge weights `0.6..1.0`, repair costs/durations | **Synthetic Demonstration Parameters** | `[DEMO]` seeded Bhimavaram (22) & Palakollu (10) datasets |
+| Real-world predictive accuracy for Andhra Pradesh infrastructure | **Not Yet Validated** | Awaits historical calibration in Phase 4 / M2.5 |
 
 ---
 
-## 2. Graph Representation & Integrity Guarantees
-- **Nodes ($v \in V$):** Critical assets across `PWR`, `WTR`, `MED`, `TEL`, `TRN`, carrying `criticality` $w_v \in \{1..5\}$, `backup_cap_hours` $B_v \ge 0$, `repair_time_hrs` $d_v$, and `repair_cost` $c_v$.
-- **Edges ($e=(u,v) \in E$):** Partitioned by `is_access_edge(dependency_type)`:
-  - **Utility Edges ($E_{\text{util}}$):** Power feeders, water conduits, fiber/telemetry links.
-  - **Physical Access Edges ($E_{\text{acc}}$):** Markers `"access"`, `"ambulance"`, `"repair crew"` (`trn-3 -> pwr-1`, `trn-3 -> trn-4`, `trn-pk-2 -> med-pk-1`). Road disruption impedes emergency access/repairs without falsely blacking out connected power busbars at $T+0\text{h}$.
-- **Verified Seed Topology & Legitimate Feedback Support:** Both seeded demonstration subgraphs (**Bhimavaram: 22 nodes / 30 edges**; **Palakollu: 10 nodes / 12 edges**) were audited via `validate_graph_integrity()` (`is_dag = True`, `0` cycles, `0` self-loops, `0` dangling edges, `0` isolated nodes, `0` cross-region edges). Importantly, DIGITWIN does **not** forbid legitimate real-world mutual feedback loops (e.g., power generation <-> cooling water pumping): `CascadeSimulationEngine` uses bounded fixed-point propagation (`max_iterations = 30`) that converges monotonically on bidirectional dependencies, while `validate_graph_integrity()` distinguishes multi-node `feedback_cycles` from structural errors (`self_loops` and `dangling_edges`).
+## 2. Graph Representation & Cycle Safety
+- **Nodes ($v \in V$):** Critical assets across `PWR`, `WTR`, `MED`, `TEL`, `TRN`, carrying `criticality` $w_v \in \{1..5\}$, onsite reserve autonomy `backup_cap_hours` $B_v \ge 0$, `repair_time_hrs` $d_v$, and `repair_cost` $c_v$.
+- **Edges ($e=(u,v) \in E$) with Explicit Service Classes:**
+  Every directed edge carries a continuous coupling weight $w_e \in [0.0, 1.0]$ and a normalized `service_class` $c(e) \in \{\text{PWR}, \text{WTR}, \text{TEL}, \text{ACCESS}, \text{UTILITY}\}$ resolved deterministically from explicit edge metadata, `ACCESS_DEPENDENCY_MARKERS` (`access`, `ambulance`, `repair crew`, `corridor`), or upstream asset sector `sector(u)`.
+- **Valid Infrastructure Feedback Cycles:** DIGITWIN does **not** enforce a universal DAG constraint. Bidirectional physical loops (e.g., power substation $\leftrightarrow$ water pumping station cooling loop) are preserved cleanly via synchronous double-buffered fixed-point iteration, while `validate_graph_integrity()` flags only structural defects (`self_loops` and `dangling_edges`).
 
 ---
 
-## 3. Hazard Initialization & Time-Stepped Cascade Rules
-For integer clamped simulation hour $t \in [0, 24]$:
-1. Initial hazard shocks $S_0$ (from `resolve_scenario_disruptions`) plus stateless `manual_fault_ids` minus `repaired_ids` are assigned `status = "disrupted"` and capacity $0.0\%$.
-2. For each non-shock node $v$ with utility predecessors $U(v)$ and access predecessors $A(v)$:
-   - Remaining backup at hour $t$: $b_v(t) = \max(0, B_v - t)$.
-   - **Multi-feed redundancy:** If $|U(v)| > 1$ and at least one feed in $U(v)$ remains `operational`, asset $v$ enters `degraded` at **$65\%$ capacity**.
-   - **Backup reserve operation:** If utility feed fails without active redundancy and $b_v(t) > 0$, asset $v$ enters `at_risk` at **$50\%$ capacity**.
-   - **Operator bypass restoration:** If $v \in \text{repaired\_ids}$ despite upstream outage, $v$ runs in `degraded` emergency bypass at **$75\%$ capacity**.
-   - **Complete cascading outage:** If backup is exhausted ($b_v(t) = 0$) and upstream utility remains disrupted, $v$ enters `disrupted` at **$0\%$ capacity**.
-   - **Upstream degradation (`at_risk`/`degraded`) propagation:** Direct dependents degrade smoothly to **$80\%$ capacity**; pure access impairment (`disrupted` in $A(v)$) reduces logistics effectiveness to **$85\%$ capacity** and populates `access_blocked_by`.
+## 3. Double-Buffered Per-Service-Class Cascade Semantics (M2.1 Model)
+
+Let integer clamped simulation hour be $t \in [0, 24]$. Root hazard shocks $S_0$ plus `manual_fault_ids` minus `repaired_ids` are clamped to `status = "disrupted"` and capacity $0.0\%$.
+
+At iteration pass $k \ge 1$, every non-shock node $v$ is evaluated strictly against the frozen previous pass snapshot $\text{prev}$ in canonical node ID order (`sorted(V)`), writing to a separate `next` snapshot:
+
+1. **Remaining Onsite Reserve Autonomy:**
+   $$b_v(t) = \max(0, B_v - t)$$
+
+2. **Within-Class Service Availability ($S_{c,\text{raw}}(v)$) Using Edge Weight $w_e \in [0, 1]$:**
+   For each distinct utility service class $c \in \{\text{PWR}, \text{WTR}, \text{TEL}, \text{UTILITY}\}$ present in incoming edges $E_c(v)$, using $\text{prev}[u]$ fractional capacity $a_u = \text{cap}_{\text{prev}}(u)/100.0 \in [0, 1]$:
+   - **Single-Feed (`|E_c(v)| = 1`) or Series-Required (`class_aggregation[c] = "all_required_and"`):**
+     Each edge $e=(u,v)$ delivers proportional service retention $s_e = 1.0 - w_e \cdot (1.0 - a_u)$, composed via limiting bottleneck $S_{c,\text{raw}}(v) = \min_{e \in E_c(v)} s_e$.
+     - When $w_e = 1.0$ and $a_u = 0.0$: $S_{c,\text{raw}} = 0.0$ (complete service loss).
+     - When $w_e = 0.6$ and $a_u = 0.0$ (auxiliary link): $S_{c,\text{raw}} = 0.40$ (weighted partial degradation).
+   - **Same-Class Redundant Paths (`|E_c(v)| > 1`, default `"redundant_or"` — synthetic assumption pending utility engineer validation):**
+     Each feed delivers $d_e = w_e \cdot a_u$:
+     $$S_{c,\text{raw}}(v) = \begin{cases} 1.0 & \text{if } \forall e \in E_c(v),\; a_u \ge 1.0 \\ 0.0 & \text{if } \max_{e \in E_c(v)} d_e = 0.0 \\ \min\!\left(\text{redundant\_margin\_cap},\; \max_{e \in E_c(v)} d_e\right) & \text{otherwise} \end{cases}$$
+     where configurable `redundant_margin_cap = 0.95` marks loss of $N-1$ redundancy margin, and e.g. `pwr-4 -> med-1` ($w=0.7$) yields exact `70.0%` capacity when `pwr-2` fails.
+
+3. **Reserve Buffer & Emergency Bypass Protection per Class:**
+   For each class $c \in E_{\text{util}}(v)$ where $S_{c,\text{raw}}(v) < 1.0$:
+   - If $b_v(t) > 0$ and $c \in \text{backup\_protected\_classes}$ (default `("PWR", "WTR", "TEL", "UTILITY")`):
+     $$S_c(v) = \max(S_{c,\text{raw}}(v),\; \text{backup\_capacity\_floor}), \quad \text{default } \text{backup\_capacity\_floor} = 0.50$$
+   - Else if $v \in \text{repaired\_ids}$:
+     $$S_c(v) = \max(S_{c,\text{raw}}(v),\; \text{bypass\_capacity\_floor}), \quad \text{default } \text{bypass\_capacity\_floor} = 0.75$$
+   - Else $S_c(v) = S_{c,\text{raw}}(v)$.
+
+4. **Cross-Sector Limiting Composition (`AND` Across Essential Services):**
+   If $v$ has utility dependencies, utility readiness is the minimum across required service classes (power loss cannot be masked by surviving water):
+   $$U(v) = \min_{c \in U_{\text{classes}}(v)} S_c(v)$$
+   *(If $v$ is completely blacked out in utility service, $U(v) = 0.0$.)*
+
+5. **Localized Physical Road/Crew Access Factor ($F_{\text{ACCESS}}(v)$):**
+   For incoming `ACCESS` edges $E_{\text{acc}}(v)$, raw corridor availability $S_{\text{acc,raw}}$ follows the same weighted rule (`redundant_or` when multiple corridors exist). Unless `propagate_access_degradation=True`, access disruption lowers $v$'s own logistics effectiveness without injecting synthetic electrical degradation downstream:
+   $$F_{\text{ACCESS}}(v) = 1.0 - \alpha_{\text{access}} \cdot (1.0 - S_{\text{acc,raw}}(v)), \quad \text{default } \alpha_{\text{access}} = 0.15$$
+   When utility readiness $U(v) > 0$, combined effective capacity is $\text{cap}_{\text{next}}(v) = \operatorname{clamp}_{[0, 100]}(100.0 \cdot U(v) \cdot F_{\text{ACCESS}}(v))$.
+
+6. **Fixed-Point Termination:**
+   Pass $k$ commits $\text{prev} \leftarrow \text{next}$ and terminates when all node `(status, operational_capacity, access_blocked_by, failure_reason)` tuples match or `iterations == max_iterations`.
+
+### Documented Behavioral Corrections vs Prototype v1
+- **Cross-sector `OR` bug resolved:** Previously, losing `wtr-pk-1` while keeping `pwr-pk-2` kept `wtr-pk-2` and `med-pk-2` artificially `"operating on secondary supply"` at `65%`. Under M2.1, `WTR` and `PWR` are evaluated independently and composed via limiting `AND`, while `pwr-4 -> med-1` ($w=0.7$) legitimately yields `70.0%` intra-sector `PWR` redundancy.
+- **Phantom road-to-voltage cascade eliminated:** Previously, debris on `trn-3` (North River Arterial Bridge) degraded `pwr-1` (`85%`) and falsely degraded `wtr-1`/`wtr-2`/`wtr-4` as `"upstream voltage degradation"`. Under default M2.1 (`propagate_access_degradation=False`), blocked road access marks `pwr-1` and `trn-4` logistics-degraded and blocks optimizer repairs behind `trn-3` (`access_blocked_by`), without inventing unpowered downstream nodes.
 
 ---
 
 ## 4. Resilience Score Calculation
 Continuous criticality-weighted infrastructure health:
 $$R(t) = \operatorname{clamp}_{[0, 100]}\!\left( \frac{\sum_{v \in V_{\text{region}}} w_v \cdot \left(\frac{\text{cap}_v(t)}{100.0}\right)}{\sum_{v \in V_{\text{region}}} w_v} \times 100 \right)$$
-For empty diagnostic regions ($V_{\text{region}} = \emptyset$), $R(t) = 0.0\%$ cleanly without division-by-zero errors. Both Python backend and client JS engine implement this exact formula and are cross-checked independently in automated tests.
+For empty diagnostic regions ($V_{\text{region}} = \emptyset$), $R(t) = 0.0\%$. Both Python backend and client `js/app.js` implement identical double-buffered equations.
 
 ---
 
 ## 5. Recovery Priority & Resource Constraints
+*(Optimizer prioritization unchanged in M2.1; closed-loop post-repair uplift & precedence-aware makespan scoped for M2.3.)*
 Let $C = \{v \in V_{\text{region}} : \text{status}_v \in \{\text{disrupted}, \text{at\_risk}, \text{degraded}\}\}$. For each $i \in C$ with downstream dependent count $D_i$ and downstream criticality sum $\sum_{k \in \text{desc}(i)} w_k$:
 - **`bottleneck_cascade`:** $S_i = 15 w_i + 20 D_i + 6 \sum_{k \in \text{desc}(i)} w_k$
 - **`life_safety`:** $S_i = 15 w_i^2 + \text{bonus}_{\text{sector}} + 10 D_i$ ($\text{bonus} = 40$ for `MED`, $25$ for `WTR`)
@@ -55,10 +90,6 @@ Let $C = \{v \in V_{\text{region}} : \text{status}_v \in \{\text{disrupted}, \te
 - **`balanced`:** $S_i = 20 w_i + 18 D_i + 4 \sum_{k \in \text{desc}(i)} w_k - 1.5 d_i$
 
 **Constraints enforced symmetrically in OR-Tools MIP and Heuristic Solver:**
-- $\sum_{i \in C} r_{i,m} x_i \le \text{Avail}_m \quad \forall m \in \{\text{teams}, \text{techs}, \text{vehicles}, \text{heavy}, \text{pumps}, \text{generators}\}$ (non-negative clamping enforced).
-- Shift horizon: $d_i > H_{\text{max\_shift}} \implies x_i = 0$.
-- Access precedence: For every disrupted blocker $b \in \text{access\_blocked\_by}(i)$, $x_i \le x_b$ (an inland/north facility cannot be repaired before its damaged arterial bridge is repaired or cleared).
-
-**Projected Resilience Gain for Strategy Comparison:**
-$$\Delta R = \frac{\sum_{i \in \text{Feasible}} w_i \cdot \left(\frac{100.0 - \text{cap}_i(t)}{100.0}\right)}{\sum_{v \in V_{\text{region}}} w_v} \times 100\%$$
-*(Limitation: Projected gain measures direct restored asset weights; indirect downstream cascade recovery is shown qualitatively via `downstream_beneficiaries_count` rather than re-running full secondary graph propagation per candidate subset.)*
+- $\sum_{i \in C} r_{i,m} x_i \le \text{Avail}_m \quad \forall m \in \{\text{teams}, \text{techs}, \text{vehicles}, \text{heavy}, \text{pumps}, \text{generators}\}$
+- Shift horizon: $d_i > H_{\text{max\_shift}} \implies x_i = 0$
+- Access precedence: $\forall b \in \text{access\_blocked\_by}(i),\; x_i \le x_b$

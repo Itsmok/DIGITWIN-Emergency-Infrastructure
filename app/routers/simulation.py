@@ -23,7 +23,7 @@ from app.database import (
     db_write_audit_log,
 )
 from app.schemas import ScenarioOut, SimulationRequest, StepRequest, SimulationResponse, EdgeOut
-from app.core.graph_engine import CascadeSimulationEngine, resolve_scenario_disruptions
+from app.core.graph_engine import CascadeSimulationEngine, classify_edge_service, resolve_scenario_disruptions
 
 router = APIRouter(prefix="/simulation", tags=["Simulation"])
 
@@ -73,6 +73,17 @@ def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
     ]
 
     engine = CascadeSimulationEngine(assets_raw, scoped_edges)
+    enriched_edges = [
+        {
+            **e,
+            "service_class": classify_edge_service(
+                from_sector=next((a.get("sector") for a in assets_raw if a["id"] == (e.get("from_asset_id") or e.get("from"))), None),
+                dependency_type=e.get("dependency_type") or e.get("type"),
+                explicit_service_class=e.get("service_class"),
+            ),
+        }
+        for e in scoped_edges
+    ]
     result = engine.run_simulation(
         initial_disrupted_ids=initial_disruptions,
         time_hour=req.time_hour,
@@ -89,8 +100,10 @@ def _execute_simulation(req: SimulationRequest) -> SimulationResponse:
         at_risk_count=result["at_risk_count"],
         disrupted_count=result["disrupted_count"],
         compute_time_ms=result["compute_time_ms"],
+        iterations=result["iterations"],
+        converged=result["converged"],
         assets=result["assets"],
-        edges=scoped_edges,
+        edges=enriched_edges,
     )
 
 
@@ -178,6 +191,7 @@ def run_simulation(
         at_risk_count=res.at_risk_count,
         disrupted_count=res.disrupted_count,
         compute_time_ms=res.compute_time_ms,
+        region=(req.region or "bhimavaram").lower(),
     )
     action_name = "INCIDENT_CREATE" if req.custom_incidents else "SIMULATION_RUN"
     db_write_audit_log(

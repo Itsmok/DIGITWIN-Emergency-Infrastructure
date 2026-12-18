@@ -32,6 +32,7 @@ class EdgeOut(BaseModel):
     to_asset_id: str
     dependency_type: str
     weight: float = 1.0
+    service_class: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 class ScenarioOut(BaseModel):
@@ -64,6 +65,8 @@ class SimulationResponse(BaseModel):
     at_risk_count: int
     disrupted_count: int
     compute_time_ms: float
+    iterations: Optional[int] = None
+    converged: Optional[bool] = None
     assets: List[AssetOut]
     edges: List[EdgeOut]
 

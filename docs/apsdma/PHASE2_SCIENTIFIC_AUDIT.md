@@ -17,15 +17,19 @@
 
 ## 1. Executive Summary of Findings
 
-| Audit Dimension | Status Summary | Primary Code Evidence |
+| Audit Dimension | Status Summary (Updated Post-M2.1) | Primary Code Evidence |
 | :--- | :--- | :--- |
-| **1. Hazard-to-Asset Spatial Intersection** | **Partially implemented** (hardcoded demo IDs vs decoupled Leaflet polygons/circles) | `app/core/graph_engine.py:28-86`, `js/app.js:661-815` |
-| **2. Infrastructure Dependency Graph & Cascades** | **Partially implemented** (sector-agnostic feeder logic, false redundancy across distinct sectors, cycle-order sensitivity) | `app/core/graph_engine.py:165-262`, `app/seed_data.py:576-622` |
-| **3. Edge Capacity & Weight Influence** | **Not implemented** (`weight` attribute parsed & stored, never used in propagation) | `app/core/graph_engine.py:109`, `js/app.js:152-181` |
-| **4. Recovery Optimizer & Resilience Uplift** | **Verified working** (constraints/CBC) / **Partially implemented** (undercounts cascading network uplift; discrete shift makespan) | `app/core/optimizer.py:198-277, 365, 410-417` |
-| **5. Geometry Preservation & Spatial Queries** | **Verified working** (ingest + PostGIS persistence) / **Not implemented** (`ST_Intersects`, `ST_DWithin`, `ST_IsValid`, workspace coupling) | `app/database.py:725-760`, `app/core/gis_ingestion.py:42-63` |
-| **6. Assumptions, Calibration, Uncertainty & Sensitivity** | **Not implemented** / **Requires external district data** & **domain expert validation** | `app/core/graph_engine.py:192-258`, `app/seed_data.py` |
-| **7. Reproducibility & Output Explainability** | **Verified working** (seeded DAG determinism, `failure_reason`, rationales) / **Partially implemented** (cyclic order edge case) | `app/core/graph_engine.py:165, 210-259`, `app/core/optimizer.py:96-115` |
+| **1. Hazard-to-Asset Spatial Intersection** | **Partially implemented** (hardcoded demo IDs vs decoupled Leaflet polygons/circles — scoped M2.2) | `app/core/graph_engine.py`, `js/app.js` |
+| **2. Infrastructure Dependency Graph & Cascades** | **Verified working (M2.1 core)** — double-buffered passes, per-service-class (`PWR`/`WTR`/`TEL`/`ACCESS`) rules via `CascadeModelConfig`, valid cycle preservation (`39/40` Python + `62`-matrix JS parity verified) / **Requires domain expert validation** for feeder `AND`/`OR` overrides | `app/core/graph_engine.py`, `js/app.js` |
+| **3. Edge Capacity & Weight Influence** | **Verified working (M2.1)** — edge `weight` (`0.0–1.0`) drives single-feed retention $1 - w_e(1-a_u)$ & weighted redundant ceiling $\max_e(w_e a_u)$ | `app/core/graph_engine.py`, `js/app.js` |
+| **4. Recovery Optimizer & Resilience Uplift** | **Verified working** (constraints/CBC) / **Partially implemented** (undercounts cascading network uplift; discrete shift makespan — scoped M2.3) | `app/core/optimizer.py` |
+| **5. Geometry Preservation & Spatial Queries** | **Verified working** (ingest + PostGIS persistence) / **Not implemented** (`ST_Intersects`, `ST_DWithin`, `ST_IsValid`, workspace coupling — scoped M2.2/M2.5) | `app/database.py`, `app/core/gis_ingestion.py` |
+| **6. Assumptions, Calibration, Uncertainty & Sensitivity** | **Not implemented** (sensitivity scoped M2.4) / **Requires external district data** & **domain expert validation** | `app/core/graph_engine.py`, `app/seed_data.py` |
+| **7. Reproducibility & Output Explainability** | **Verified working (M2.1)** — canonical sorted double-buffered convergence, `simulation_logs.region` fixed across SQLite & Postgres, 100% Python/JS parity | `app/core/graph_engine.py`, `app/database.py`, `js/app.js` |
+
+### M2.1 Audit Remediation Summary (Verified Locally)
+- **Resolved:** `S2.2` (cross-sector OR redundancy fixed via per-service-class evaluation), `S2.3` (multiplicative utility × `ACCESS` composition), `S3.1` (edge `weight` now modulates propagation proportionally), and `S7.2` (synchronous double-buffered passes eliminate node-order dependency; `db_log_simulation_run()` persists actual `region`).
+- **Remaining:** `M2.2` (spatial hazard polygons), `M2.3` (closed-loop recovery uplift & bridge makespan), `M2.4` (`±20%` sensitivity bands), and `M2.5` (external district data calibration).
 
 ---
 

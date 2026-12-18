@@ -206,6 +206,7 @@ def _init_sqlite_schema(conn: UnifiedConnection) -> None:
     CREATE TABLE IF NOT EXISTS simulation_logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         scenario_id TEXT NOT NULL,
+        region TEXT NOT NULL DEFAULT 'bhimavaram',
         sim_time_hour INTEGER DEFAULT 0,
         resilience_score REAL NOT NULL,
         operational_count INTEGER NOT NULL,
@@ -215,6 +216,10 @@ def _init_sqlite_schema(conn: UnifiedConnection) -> None:
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
     """)
+    cur.execute("PRAGMA table_info(simulation_logs)")
+    sim_log_cols = [row["name"] for row in cur.fetchall()]
+    if "region" not in sim_log_cols:
+        cur.execute("ALTER TABLE simulation_logs ADD COLUMN region TEXT NOT NULL DEFAULT 'bhimavaram'")
 
     cur.execute("""
     CREATE TABLE IF NOT EXISTS users (
@@ -529,21 +534,37 @@ def db_log_simulation_run(
     at_risk_count: int,
     disrupted_count: int,
     compute_time_ms: float,
+    region: str = "bhimavaram",
 ) -> None:
     conn = get_connection()
     try:
         conn.execute(
             """
             INSERT INTO simulation_logs
-            (scenario_id, sim_time_hour, resilience_score, operational_count, at_risk_count, disrupted_count, compute_time_ms)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            (scenario_id, region, sim_time_hour, resilience_score, operational_count, at_risk_count, disrupted_count, compute_time_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (scenario_id, time_hour, resilience_score, operational_count, at_risk_count, disrupted_count, compute_time_ms),
+            (scenario_id, (region or "bhimavaram").lower(), time_hour, resilience_score, operational_count, at_risk_count, disrupted_count, compute_time_ms),
         )
         conn.commit()
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+def db_get_simulation_logs(limit: int = 20, region: Optional[str] = None) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        query = "SELECT id, scenario_id, region, sim_time_hour, resilience_score, operational_count, at_risk_count, disrupted_count, compute_time_ms, created_at FROM simulation_logs WHERE 1=1"
+        params: List[Any] = []
+        if region:
+            query += " AND region = ?"
+            params.append(region.lower())
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(max(1, min(200, int(limit))))
+        return conn.execute(query, params).fetchall()
     finally:
         conn.close()
 

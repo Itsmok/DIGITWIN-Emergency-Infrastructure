@@ -1196,5 +1196,210 @@ def test_unified_postgres_unparameterized_ddl_skips_placeholder_tuple():
     assert calls[-1][1] == (("admin",),)
 
 
+def test_m21_service_class_isolation_and_redundancy_rules():
+    """M2.1: Prohibits false cross-sector OR redundancy while preserving within-class OR redundancy and configurability."""
+    from app.core.graph_engine import CascadeModelConfig
+
+    assets = [
+        {"id": "P1", "name": "Substation A", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 0},
+        {"id": "P2", "name": "Microgrid B", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 4, "backup_cap_hours": 0},
+        {"id": "W1", "name": "Water Plant", "sector": "WTR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 0},
+        {"id": "T1", "name": "Fiber Hub", "sector": "TEL", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 4, "backup_cap_hours": 0},
+        {"id": "H1", "name": "Hospital", "sector": "MED", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 0},
+    ]
+    edges = [
+        {"from_asset_id": "P1", "to_asset_id": "H1", "dependency_type": "Primary Feeder", "weight": 1.0},
+        {"from_asset_id": "P2", "to_asset_id": "H1", "dependency_type": "Auxiliary Feeder", "weight": 0.7},
+        {"from_asset_id": "W1", "to_asset_id": "H1", "dependency_type": "Clean Water Supply", "weight": 1.0},
+        {"from_asset_id": "T1", "to_asset_id": "H1", "dependency_type": "Emergency Telemetry", "weight": 0.9},
+    ]
+    eng = CascadeSimulationEngine(assets, edges)
+
+    # 1. Single-sector WTR outage is NOT masked by surviving PWR/TEL feeds (no cross-sector OR bug)
+    r_wtr = eng.run_simulation(["W1"], time_hour=0)
+    h_wtr = {a["id"]: a for a in r_wtr["assets"]}["H1"]
+    assert h_wtr["status"] == "disrupted" and h_wtr["operational_capacity"] == 0.0
+
+    # 2. Within-class PWR redundancy (P1 fails, P2 weight=0.7 survives) -> H1 operates at exact 70.0%
+    r_pwr_partial = eng.run_simulation(["P1"], time_hour=0)
+    h_pwr_partial = {a["id"]: a for a in r_pwr_partial["assets"]}["H1"]
+    assert h_pwr_partial["status"] == "degraded" and h_pwr_partial["operational_capacity"] == 70.0
+
+    # 3. Losing BOTH PWR feeds drops H1 to 0.0% even when W1 and T1 remain 100% operational
+    r_both_pwr = eng.run_simulation(["P1", "P2"], time_hour=0)
+    h_both_pwr = {a["id"]: a for a in r_both_pwr["assets"]}["H1"]
+    assert h_both_pwr["status"] == "disrupted" and h_both_pwr["operational_capacity"] == 0.0
+
+    # 4. Simultaneous multi-sector + custom configurable 'all_required_and' for PWR fails when P1 drops
+    cfg_strict_series = CascadeModelConfig(class_aggregation={"PWR": "all_required_and", "WTR": "redundant_or", "TEL": "redundant_or", "ACCESS": "redundant_or", "UTILITY": "redundant_or"})
+    r_series = eng.run_simulation(["P1"], time_hour=0, config=cfg_strict_series)
+    h_series = {a["id"]: a for a in r_series["assets"]}["H1"]
+    assert h_series["status"] == "disrupted" and h_series["operational_capacity"] == 0.0
+
+
+def test_m21_edge_weight_modulation_and_access_localization():
+    """M2.1: Proves continuous edge weights drive partial capacity and road ACCESS stays localized."""
+    assets = [
+        {"id": "B1", "name": "Bridge", "sector": "TRN", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 4, "backup_cap_hours": 0},
+        {"id": "P1", "name": "Substation", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 0},
+        {"id": "W_LOW", "name": "Depot Auxiliary", "sector": "WTR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 3, "backup_cap_hours": 0},
+        {"id": "W_HIGH", "name": "Main Pump", "sector": "WTR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 4, "backup_cap_hours": 0},
+    ]
+    edges = [
+        {"from_asset_id": "B1", "to_asset_id": "P1", "dependency_type": "Emergency Repair Crew Access", "weight": 0.9},
+        {"from_asset_id": "P1", "to_asset_id": "W_LOW", "dependency_type": "Auxiliary Lighting", "weight": 0.4},
+        {"from_asset_id": "P1", "to_asset_id": "W_HIGH", "dependency_type": "Pump Power", "weight": 0.9},
+    ]
+    eng = CascadeSimulationEngine(assets, edges)
+
+    # Blocked bridge B1 degrades P1 crew access to 86.5% (1 - 0.15*0.9), but energized W_LOW/W_HIGH stay operational!
+    r_bridge = eng.run_simulation(["B1"], time_hour=0)
+    by_id_b = {a["id"]: a for a in r_bridge["assets"]}
+    assert by_id_b["P1"]["status"] == "degraded" and by_id_b["P1"]["operational_capacity"] == 86.5
+    assert by_id_b["P1"]["access_blocked_by"] == ["B1"]
+    assert by_id_b["W_LOW"]["status"] == "operational" and by_id_b["W_HIGH"]["status"] == "operational"
+
+    # Direct P1 fault propagates proportional to edge weights (0.4 -> 60.0% retained, 0.9 -> 10.0% retained)
+    r_pwr = eng.run_simulation(["P1"], time_hour=0)
+    by_id_p = {a["id"]: a for a in r_pwr["assets"]}
+    assert by_id_p["W_LOW"]["operational_capacity"] == 60.0
+    assert by_id_p["W_HIGH"]["operational_capacity"] == 10.0
+
+
+def test_m21_double_buffered_permutation_invariance_and_long_cycle():
+    """M2.1: Proves feedback cycle & 36-node ring convergence is permutation-invariant and deterministic."""
+    import random
+
+    # Asymmetric multi-sector cycle + branch where old in-place pass order could diverge
+    base_assets = [
+        {"id": "A", "name": "Power", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 0},
+        {"id": "B", "name": "Water", "sector": "WTR", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 4, "backup_cap_hours": 2},
+        {"id": "C", "name": "Telco", "sector": "TEL", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 3, "backup_cap_hours": 0},
+        {"id": "D", "name": "Med", "sector": "MED", "lat": 16.5, "lng": 81.5, "region": "syn", "criticality": 5, "backup_cap_hours": 3},
+    ]
+    base_edges = [
+        {"from_asset_id": "A", "to_asset_id": "B", "dependency_type": "Pump Power", "weight": 1.0},
+        {"from_asset_id": "B", "to_asset_id": "A", "dependency_type": "Cooling Water", "weight": 0.9},
+        {"from_asset_id": "A", "to_asset_id": "C", "dependency_type": "Mast Power", "weight": 0.8},
+        {"from_asset_id": "B", "to_asset_id": "D", "dependency_type": "Potable", "weight": 1.0},
+        {"from_asset_id": "C", "to_asset_id": "D", "dependency_type": "Comms", "weight": 0.7},
+    ]
+    rng = random.Random(42)
+    ref = CascadeSimulationEngine(base_assets, base_edges).run_simulation(["A"], time_hour=1)
+    assert ref["converged"] is True
+    for _ in range(15):
+        shuffled_a = list(base_assets)
+        shuffled_e = list(base_edges)
+        rng.shuffle(shuffled_a)
+        rng.shuffle(shuffled_e)
+        cand = CascadeSimulationEngine(shuffled_a, shuffled_e).run_simulation(["A"], time_hour=1)
+        assert cand["resilience_score"] == ref["resilience_score"]
+        assert [(x["id"], x["status"], x["operational_capacity"]) for x in cand["assets"]] == [
+            (x["id"], x["status"], x["operational_capacity"]) for x in ref["assets"]
+        ]
+
+    # 36-node directed cycle (> legacy 30-iteration ceiling) must still converge cleanly
+    ring_assets = [
+        {"id": f"R-{i:02d}", "name": f"Ring {i}", "sector": "PWR", "lat": 16.5, "lng": 81.5, "region": "ring", "criticality": 3, "backup_cap_hours": 0}
+        for i in range(36)
+    ]
+    ring_edges = [
+        {"from_asset_id": f"R-{i:02d}", "to_asset_id": f"R-{(i + 1) % 36:02d}", "dependency_type": "66kV Line", "weight": 1.0}
+        for i in range(36)
+    ]
+    ring_out = CascadeSimulationEngine(ring_assets, ring_edges).run_simulation(["R-00"], time_hour=0)
+    assert ring_out["converged"] is True
+    assert ring_out["disrupted_count"] == 36
+    assert ring_out["resilience_score"] == 0.0
+
+
+def test_m21_simulation_logs_region_persistence():
+    """M2.1: Ensures simulation_logs persists actual scenario region instead of defaulting to bhimavaram."""
+    from fastapi.testclient import TestClient
+    from app.database import db_get_simulation_logs
+    from main import app
+
+    client = TestClient(app)
+    res = client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "palakollu", "time_hour": 2})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["converged"] is True and body["iterations"] >= 1
+    assert all(e.get("service_class") in ("PWR", "WTR", "TEL", "ACCESS", "UTILITY") for e in body["edges"])
+
+    logs = db_get_simulation_logs(limit=10, region="palakollu")
+    assert len(logs) >= 1
+    assert logs[0]["region"] == "palakollu" and logs[0]["scenario_id"] == "flood" and logs[0]["sim_time_hour"] == 2
+
+
+def test_m21_python_javascript_engine_parity():
+    """M2.1: Verifies 100% numeric & status parity between Python graph_engine and js/app.js client engine."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    from app.core.graph_engine import resolve_scenario_disruptions
+
+    node_bin = shutil.which("node") or (
+        r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe"
+        if os.path.exists(r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe")
+        else None
+    )
+    if not node_bin:
+        pytest.skip("Node.js runtime not found for JS parity verification")
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js_path = os.path.join(root, "js", "app.js")
+    static_js_path = os.path.join(root, "static", "js", "app.js")
+    with open(js_path, "r", encoding="utf-8") as f1, open(static_js_path, "r", encoding="utf-8") as f2:
+        assert f1.read() == f2.read(), "js/app.js and static/js/app.js are out of sync"
+
+    js_runner = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = {
+  window: { location: { hostname: 'localhost', origin: 'http://localhost:8000', protocol: 'http:' } },
+  document: { getElementById: () => null, addEventListener: () => {}, querySelectorAll: () => [] },
+  console, setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {} },
+  navigator: { onLine: true }
+};
+vm.createContext(sandbox);
+vm.runInContext(
+  src + '\nthis.__runCases = function(cases) { const out = {}; for (const c of cases) { state.activeScenario = c.scenario; state.activeRegion = c.region; state.cycloneSeverity = c.sev; state.cycloneSurgeKm = c.surge; state.simTime = c.hour; state.manualFaultIds = new Set(c.faults || []); state.repairedIds = new Set(c.repairs || []); const snap = evaluateScenarioSnapshot(c.hour); const scoped = snap.assets.filter(a => c.region === "all" || a.region === c.region); const totW = scoped.reduce((s, a) => s + Math.max(1, a.criticality || 3), 0); const wHealth = scoped.reduce((s, a) => s + Math.max(1, a.criticality || 3) * (a.operational_capacity / 100.0), 0); out[c.key] = { resilience: totW ? roundHalfEven1((wHealth / totW) * 100.0) : 0.0, assets: scoped.map(a => [a.id, a.status, a.operational_capacity, a.backup_hours_left]).sort((x, y) => x[0] < y[0] ? -1 : 1) }; } return out; };',
+  sandbox
+);
+console.log(JSON.stringify(sandbox.__runCases(JSON.parse(process.argv[2]))));
+"""
+    cases = []
+    for reg in ("bhimavaram", "palakollu", "empty"):
+        for sc in ("flood", "cyclone", "grid_trip", "normal"):
+            for sev, surge in (("cat1", 12), ("cat4", 20)) if sc == "cyclone" else (("cat4", 12),):
+                for hr in (0, 2, 4, 8):
+                    cases.append({"key": f"{reg}:{sc}:{sev}:{surge}:{hr}", "region": reg, "scenario": sc, "sev": sev, "surge": surge, "hour": hr})
+    cases.append({"key": "manual_repair_bhm", "region": "bhimavaram", "scenario": "cyclone", "sev": "cat4", "surge": 12, "hour": 4, "faults": ["pwr-4"], "repairs": ["pwr-2"]})
+    cases.append({"key": "manual_repair_pk", "region": "palakollu", "scenario": "flood", "sev": "cat4", "surge": 12, "hour": 4, "faults": ["pwr-pk-2"], "repairs": ["wtr-pk-1"]})
+
+    js_raw = subprocess.check_output([node_bin, "-e", js_runner, js_path, json.dumps(cases)], text=True)
+    js_out = json.loads(js_raw)
+
+    for c in cases:
+        reg = c["region"]
+        assets = [a for a in SEED_ASSETS if reg == "all" or a["region"] == reg]
+        ids = {a["id"] for a in assets}
+        edges = [e for e in SEED_EDGES if e["from_asset_id"] in ids and e["to_asset_id"] in ids]
+        shocks = resolve_scenario_disruptions(c["scenario"], reg, cyclone_severity=c["sev"], surge_radius_km=c["surge"])
+        rep = set(c.get("repairs") or [])
+        init_shocks = [s for s in shocks if s not in rep]
+        py_res = CascadeSimulationEngine(assets, edges).run_simulation(
+            init_shocks, time_hour=c["hour"], manual_fault_ids=c.get("faults"), repaired_ids=c.get("repairs")
+        )
+        py_tup = sorted([a["id"], a["status"], a["operational_capacity"], a["backup_hours_left"]] for a in py_res["assets"])
+        js_entry = js_out[c["key"]]
+        assert py_res["resilience_score"] == js_entry["resilience"], f"Resilience mismatch on {c['key']}"
+        assert py_tup == js_entry["assets"], f"Asset state mismatch on {c['key']}"
+
+
+
 
 

@@ -9,7 +9,7 @@
 
 | Milestone | Title | Fixes Audit Findings | Testable with Synthetic Data Today? | Depends On | Est. Effort |
 | :--- | :--- | :--- | :---: | :--- | :---: |
-| **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2 (cross-sector OR flaw), S2.3 (multi-factor degradation), S3.1 (edge `weight` responsiveness), S7.2 (cyclic determinism & `simulation_logs.region` fix) | **Yes** (`100%` self-contained) | Approval | 3–4 dev days |
+| **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2 (cross-sector OR flaw), S2.3 (multi-factor degradation), S3.1 (edge `weight` responsiveness), S7.2 (cyclic determinism & `simulation_logs.region` fix) | **COMPLETED & VERIFIED LOCALLY** (`40 passed` pytest incl. 62-matrix Python/JS parity) | Approval | 3–4 dev days |
 | **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2 (hardcoded IDs vs Leaflet overlays), S5.2 (vertex-mean centroids & polygon intersection) | **Yes** (synthetic hazard polygons + Shapely/pure-Python + PostGIS `ST_Intersects`) | M2.1 | 4–5 dev days |
 | **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2 (`+16.2%` vs `+33.2%` true uplift mismatch), S4.3 (bridge-before-facility makespan delay) | **Yes** (synthetic networks + Linux OR-Tools CBC CI check) | M2.1 | 3–4 dev days |
 | **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **Yes** (deterministic perturbation sweeps across `T+0h..T+24h`) | M2.1, M2.3 | 2–3 dev days |
@@ -26,8 +26,9 @@
   3. Replace in-place loop mutation inside `run_simulation()` with synchronous snapshot read -> next-state compute passes (`double-buffered`) so valid mutual feedback cycles (`PWR <-> WTR`) yield bit-identical results under any node insertion order.
   4. Persist `region` accurately in `db_log_simulation_run()` (`app/database.py:513-537`) so PostgreSQL/SQLite `simulation_logs` match the simulated corridor.
   5. Keep `js/app.js` client engine mathematically aligned (`<= 0.1` parity tolerance) for offline Tier 1 demo compatibility.
-- **Verification Criteria (Synthetic):**
-  - Independent analytical hand-calculation tests verifying (a) cross-sector `PWR`+`WTR` `AND` outage (`med-pk-1`/`wtr-pk-2`), (b) `weight=0.5` vs `weight=0.9` secondary feeder capacity differentiation, and (c) permutation-invariant cyclic fixed-point convergence across 10 randomized node orderings.
+- **Verification Criteria (Synthetic) — EXECUTED & PASSED:**
+  - `pytest -v` -> **40 passed, 1 deprecation warning** (specifically `test_m21_service_class_isolation_and_redundancy_rules`, `test_m21_edge_weight_modulation_and_access_localization`, `test_m21_double_buffered_permutation_invariance_and_long_cycle` across 15 random permutations + 36-node ring, `test_m21_simulation_logs_region_persistence`, and `test_m21_python_javascript_engine_parity` across 62 region/scenario/hour matrices).
+  - Node syntax validation (`node --check js/app.js` and `node --check static/js/app.js`) passed (`exit 0`); both files verified byte-identical. *(Linux PostGIS `simulation_logs` & full container CI execution pending push/trigger when authorized.)*
 
 ### Milestone M2.2 — Unified Spatial Hazard Exposure & Polygon Geometry Correctness
 - **Targeted Code Changes (`app/core/gis_ingestion.py`, `app/core/graph_engine.py`, `app/routers/simulation.py`, `js/app.js`):**
