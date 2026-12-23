@@ -24,9 +24,9 @@ Every submission item below links directly to its validated repository deliverab
 | **7** | **Controlled District Pilot Proposal** | [`APSDMA_PILOT_PROPOSAL.md`](../APSDMA_PILOT_PROPOSAL.md), [`AGENCY_DATA_REQUEST.md`](../AGENCY_DATA_REQUEST.md), & [`PILOT_ACCEPTANCE_CHECKLIST.md`](../PILOT_ACCEPTANCE_CHECKLIST.md) | **Pending Institutional Approval:** Gated 12–16 week non-operational district shadow evaluation in 1–2 mandals |
 | **8** | **Implementation Roadmap** | [`PHASE2_IMPLEMENTATION_ROADMAP.md`](../PHASE2_IMPLEMENTATION_ROADMAP.md) & [`FINAL_HANDOVER_CHECKLIST.md`](../FINAL_HANDOVER_CHECKLIST.md) | **Phases 1–2 Software Complete:** Remaining external deliverables tracked (`EXT-01`..`EXT-05`) |
 | **9** | **Demonstration Screenshots** | [`screenshots/`](./screenshots/) (see Visual Evidence Gallery below) | **Demonstrated (Live Chromium `2026-12-24`):** Captured against running public read-only FastAPI server with `0` console errors |
-| **10** | **Public Prototype URL & Access Instructions** | [`PUBLIC_PROTOTYPE_ACCESS.md`](./PUBLIC_PROTOTYPE_ACCESS.md) & [`render.yaml`](../../../render.yaml) | **Deployment Config Ready / External Auth Required:** Public HTTPS cloud deployment configured (`render.yaml`, `Dockerfile`); live URL creation awaits user cloud account authorization |
+| **10** | **Public Prototype URL & Access Instructions** | [`PUBLIC_PROTOTYPE_ACCESS.md`](./PUBLIC_PROTOTYPE_ACCESS.md), [`LIVE_RENDER_DEPLOYMENT_ACCEPTANCE_REPORT.md`](./LIVE_RENDER_DEPLOYMENT_ACCEPTANCE_REPORT.md), & [`render.yaml`](../../../render.yaml) | **LIVE & ACCEPTED (`https://digitwin-apsdma-demo.onrender.com`):** Deployed via Render Blueprint `digitwin-apsdma-demo` on `free` tier (`$0.00/mo`, ephemeral SQLite, `DIGITWIN_PUBLIC_DEMO_READONLY=true`, OR-Tools `SCIP` verified) |
 
-*(Live Acceptance QA Evidence is recorded separately in [`PUBLIC_DEMO_ACCEPTANCE_TEST_REPORT.md`](./PUBLIC_DEMO_ACCEPTANCE_TEST_REPORT.md).)*
+*(Live Acceptance QA Evidence is recorded in [`PUBLIC_DEMO_ACCEPTANCE_TEST_REPORT.md`](./PUBLIC_DEMO_ACCEPTANCE_TEST_REPORT.md) and live Render verification in [`LIVE_RENDER_DEPLOYMENT_ACCEPTANCE_REPORT.md`](./LIVE_RENDER_DEPLOYMENT_ACCEPTANCE_REPORT.md).)*
 
 ---
 

@@ -1,9 +1,11 @@
 # DIGITWIN – Public Prototype Deployment Architecture & Access Guide
 
 **Target Configuration Branch:** `feat/apsdma-public-demo-delivery`  
-**Deployment Status Honest Disclosure:**
-- **Docker Container & Cloud Blueprint (`render.yaml`, `Dockerfile`):** **COMPLETE & TESTED** (local FastAPI server in `DIGITWIN_PUBLIC_DEMO_READONLY=true` mode verified cleanly via browser acceptance QA; Ubuntu 24.04 Docker container build & OR-Tools `SCIP 10.0.0`/`Cbc 2.10.12` verified on GitHub Actions CI).
-- **Live Public HTTPS URL:** **REQUIRES EXTERNAL HOSTING ACCOUNT APPROVAL / TOKEN.** No Render, Railway, Fly.io, Netlify, AWS/GCP, or VPS SSH credentials exist in this autonomous environment, and repository rules prohibit creating external accounts or purchasing hosting without your explicit authorization. *(Note: The legacy site `https://digitwin-emergency.netlify.app/` still serves an older static build from `main` without M2.1–M2.5 backend APIs or OR-Tools MIP.)*
+**Live Deployment Status:**
+- **Live Public HTTPS URL:** **`https://digitwin-apsdma-demo.onrender.com`** (**LIVE** — Render Blueprint `digitwin-apsdma-demo` / `exs-dcm2e8mq1p3s73cqgu5g`, Web Service `srv-dcm2ga2fngtc73e93bs0`, Docker deploy `dep-dcm2gaafngtc73e93cs0` running commit `9e2361480f2bd312a1065d8c0a832ac63d5e6d95` with `ortools-9.15.6755`, `SCIP` MIP solver, and `DIGITWIN_PUBLIC_DEMO_READONLY=true`).
+- **Live OpenAPI / Swagger Docs:** `https://digitwin-apsdma-demo.onrender.com/docs`
+- **Live Acceptance Evidence:** Verified across desktop (`1440x900`), mobile (`390x844`), and REST API read-only security probes in [`LIVE_RENDER_DEPLOYMENT_ACCEPTANCE_REPORT.md`](./LIVE_RENDER_DEPLOYMENT_ACCEPTANCE_REPORT.md).
+- **Hosting Plan & Storage Caveats:** Running on Render's **`Free` plan (`$0.00/mo`)** with **no Persistent Disk** (ephemeral `/app/data/digitwin.db` auto-seeds all `32` synthetic assets on boot; spins down after `15` minutes of inactivity with a `~50s+` cold-start delay; `750` free workspace hours/month cap). *(Note: Legacy `https://digitwin-emergency.netlify.app/` on `main` is deprecated in favor of this Render Blueprint URL.)*
 
 ---
 
