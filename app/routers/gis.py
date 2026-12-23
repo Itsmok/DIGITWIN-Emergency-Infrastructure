@@ -360,8 +360,13 @@ def simulate_imported_gis_workspace(
         hazard_exp.get("exposed_asset_ids") or [],
         hazard_wind_kmph=req.hazard_wind_kmph,
     )
-    if not req.exposure_only and fragility["calibrated_surviving_ids"]:
-        shocks = [s for s in shocks if s not in set(fragility["calibrated_surviving_ids"])]
+    if not req.exposure_only:
+        for sid in fragility["calibrated_shock_ids"]:
+            if sid not in shocks:
+                shocks.append(sid)
+        if fragility["calibrated_surviving_ids"]:
+            surv = set(fragility["calibrated_surviving_ids"])
+            shocks = [s for s in shocks if s not in surv]
 
     engine = CascadeSimulationEngine(ws["assets"], ws["edges"])
     sim_out = engine.run_simulation(

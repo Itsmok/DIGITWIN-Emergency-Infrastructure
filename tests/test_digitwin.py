@@ -2305,9 +2305,54 @@ def test_m25_gis_workspace_simulation_provenance_and_fragility():
     # At T+3h (> backup 2h), kr-wtr-1 exhausted reserves via explicit dependency kr-pwr-1
     assert by_id["kr-wtr-1"]["status"] == "disrupted"
 
-    # CSV export stamps explicit GIS provenance when dataset_id is passed
+    # CSV export stamps explicit GIS provenance when dataset_id is passed, and enforces scope across districts
     r_csv = client.get(f"/api/v1/export/report/csv?scenario_id=flood&region=bhimavaram&dataset_id={ds_id}")
     assert r_csv.status_code == 200 and ds_id in r_csv.text
+    r_csv_forbidden = client.get(
+        f"/api/v1/export/report/csv?scenario_id=flood&region=guntur&dataset_id={ds_id}",
+        headers={"Authorization": f"Bearer {gnt_tok}"},
+    )
+    assert r_csv_forbidden.status_code == 403
+
+    # Audit regression: shallow Zone A (0.2m) vs deep Zone B (2.5m) must evaluate per-asset intersecting depth locally
+    from app.core.gis_workspace import evaluate_physical_fragility_if_supplied
+    local_frag = evaluate_physical_fragility_if_supplied(
+        assets=[
+            {"id": "a-shallow", "lat": 16.51, "lng": 80.61, "plinth_elevation_m": 0.0, "flood_failure_depth_m": 0.5},
+            {"id": "a-deep", "lat": 16.81, "lng": 80.81, "plinth_elevation_m": 0.0, "flood_failure_depth_m": 0.5},
+        ],
+        hazard_features=[
+            {"type": "Feature", "properties": {"depth_m": 0.2}, "geometry": {"type": "Polygon", "coordinates": [[[80.60, 16.50], [80.62, 16.50], [80.62, 16.52], [80.60, 16.52], [80.60, 16.50]]]}},
+            {"type": "Feature", "properties": {"depth_m": 2.5}, "geometry": {"type": "Polygon", "coordinates": [[[80.80, 16.80], [80.82, 16.80], [80.82, 16.82], [80.80, 16.82], [80.80, 16.80]]]}},
+        ],
+        exposed_ids=["a-shallow", "a-deep"],
+    )
+    assert local_frag["calibrated_surviving_ids"] == ["a-shallow"]
+    assert local_frag["calibrated_shock_ids"] == ["a-deep"]
+
+    # Audit regression: external department import must NOT mark is_authorized_demo_template=True, and CSV retains backup/plinth columns
+    r_ext_csv = client.post(
+        "/api/v1/gis/import/csv",
+        json={
+            "dataset_name": "Authorized Feeders Batch",
+            "source_department": "APTRANSCO",
+            "dataset_version": "2.0",
+            "layer_type": "power_infrastructure",
+            "crs": "EPSG:4326",
+            "csv_content": (
+                "feature_id,name,sector,lat,lng,district,mandal,criticality,backup_minutes,plinth_elevation_m\n"
+                "ap-sub-99,Krishna Authorized Feeder,PWR,16.512,80.642,Krishna,Vijayawada,5,180,1.25\n"
+            ),
+        },
+        headers={"Authorization": f"Bearer {adm_tok}"},
+    )
+    assert r_ext_csv.status_code == 201
+    ext_ds_id = r_ext_csv.json()["dataset"]["id"]
+    ext_meta = next(d for d in client.get("/api/v1/gis/datasets", headers={"Authorization": f"Bearer {adm_tok}"}).json() if d["id"] == ext_ds_id)
+    assert ext_meta["provenance"]["is_authorized_demo_template"] is False
+    ext_feats = client.get(f"/api/v1/gis/features?dataset_id={ext_ds_id}", headers={"Authorization": f"Bearer {adm_tok}"}).json()
+    assert ext_feats[0]["properties"]["backup_cap_hours"] == 3.0
+    assert ext_feats[0]["properties"]["plinth_elevation_m"] == 1.25
 
 
 def test_m25_agency_etl_cli_and_historical_replay_harness(tmp_path):
@@ -2358,6 +2403,13 @@ def test_m25_agency_etl_cli_and_historical_replay_harness(tmp_path):
     rep_err = evaluate_historical_replay(tpl_data)
     assert len(rep_err["false_positive_cascades"]) == 1
     assert rep_err["disruption_precision"] < 1.0
+
+    # Zero true-positives with non-zero false-negatives must yield precision 0.0 (not 1.0)
+    fn_only = json.loads(open(tpl_path, encoding="utf-8").read())
+    fn_only["event_metadata"]["scenario_id"] = "normal"
+    fn_only["event_metadata"]["initial_shock_ids"] = []
+    rep_fn = evaluate_historical_replay(fn_only)
+    assert rep_fn["confusion_matrix"]["fn"] > 0 and rep_fn["disruption_precision"] == 0.0
 
 
 def test_t41_counterfactual_bottleneck_and_marginal_resource_advisor():

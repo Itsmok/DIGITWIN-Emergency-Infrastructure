@@ -189,6 +189,14 @@ def validate_geojson_payload(
             "criticality": crit,
         })
 
+    is_demo_or_template = (
+        "[DEMO]" in (dataset_name or "").upper()
+        or "[TEMPLATE]" in (dataset_name or "").upper()
+        or "SYNTHETIC" in (dataset_name or "").upper()
+        or "TEMPLATE" in (source_department or "").upper()
+        or "SYNTHETIC" in (source_department or "").upper()
+    )
+
     return {
         "is_valid": len(errors) == 0 and len(valid_features) > 0,
         "errors": errors,
@@ -205,13 +213,23 @@ def validate_geojson_payload(
             "crs": norm_crs,
             "districts": sorted({f["district"] for f in valid_features if f.get("district")}),
             "validated_at_utc": datetime.now(timezone.utc).isoformat(),
-            "is_authorized_demo_template": True,
+            "is_authorized_demo_template": is_demo_or_template,
         },
     }
 
 
+def _csv_float(val: Any) -> Optional[float]:
+    if val is None or str(val).strip() == "":
+        return None
+    try:
+        v = float(str(val).strip())
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def csv_to_geojson_collection(csv_text: str) -> Dict[str, Any]:
-    """Converts validated tabular CSV rows (id,name,sector,lat,lng,district,mandal,criticality) into GeoJSON."""
+    """Converts validated tabular CSV rows (lat/lng, optional backup/MTTR/fragility/dependency columns) into GeoJSON."""
     reader = csv.DictReader(io.StringIO(csv_text))
     features = []
     for row in reader:
@@ -221,17 +239,36 @@ def csv_to_geojson_collection(csv_text: str) -> Dict[str, Any]:
             coords = [float(lng_raw), float(lat_raw)] if lat_raw not in (None, "") and lng_raw not in (None, "") else []
         except (TypeError, ValueError):
             coords = []
+
+        props: Dict[str, Any] = {
+            "name": row.get("name", ""),
+            "sector": row.get("sector", "ADMIN"),
+            "district": row.get("district", ""),
+            "mandal": row.get("mandal", ""),
+            "criticality": row.get("criticality", 3),
+            "capacity": row.get("capacity", ""),
+        }
+        if (bh := _csv_float(row.get("backup_cap_hours"))) is not None:
+            props["backup_cap_hours"] = bh
+        elif (bm := _csv_float(row.get("backup_minutes"))) is not None:
+            props["backup_cap_hours"] = round(bm / 60.0, 2)
+
+        if (rh := _csv_float(row.get("repair_time_hrs"))) is not None:
+            props["repair_time_hrs"] = rh
+        elif (rm := _csv_float(row.get("repair_time_minutes"))) is not None:
+            props["repair_time_hrs"] = max(1, round(rm / 60.0))
+
+        for num_col in ("plinth_elevation_m", "flood_failure_depth_m", "wind_design_kmph", "depth_m", "wind_gust_kmph", "repair_cost"):
+            if (val := _csv_float(row.get(num_col))) is not None:
+                props[num_col] = val
+
+        if row.get("depends_on") not in (None, ""):
+            props["depends_on"] = str(row["depends_on"]).strip()
+
         features.append({
             "type": "Feature",
             "id": row.get("feature_id") or row.get("id") or "",
-            "properties": {
-                "name": row.get("name", ""),
-                "sector": row.get("sector", "ADMIN"),
-                "district": row.get("district", ""),
-                "mandal": row.get("mandal", ""),
-                "criticality": row.get("criticality", 3),
-                "capacity": row.get("capacity", ""),
-            },
+            "properties": props,
             "geometry": {
                 "type": "Point",
                 "coordinates": coords,

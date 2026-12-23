@@ -45,3 +45,13 @@ Branch: `feat/apsdma-phase2-scientific-validation`
 ## Entry 7 — Phase H: Complete APSDMA Institutional Deliverable Suite
 - **Completed Tasks:** Updated `PHASE2_LINUX_VERIFICATION.md` and `FULL_INSTITUTIONAL_READINESS_ROADMAP.md`; authored the complete 9-file final handover package (`FINAL_INSTITUTIONAL_READINESS_REPORT.md`, `FINAL_SCIENTIFIC_VALIDATION_REPORT.md`, `FINAL_SECURITY_AUDIT_REPORT.md`, `FINAL_TEST_AND_BENCHMARK_REPORT.md`, `FINAL_DEPLOYMENT_GUIDE.md`, `FINAL_APSDMA_DEMONSTRATION_GUIDE.md`, `FINAL_DATA_PROVENANCE_REGISTER.md`, `FINAL_KNOWN_LIMITATIONS.md`, `FINAL_HANDOVER_CHECKLIST.md`).
 - **Next Task:** Commit and push final changes (`js/app.js` fix + Phase H docs) cleanly on `feat/apsdma-phase2-scientific-validation` and confirm Ubuntu CI green on the final commit before concluding.
+
+## Entry 8 — Final Independent Acceptance Audit & Remediation Verification (`b7fa0e7` -> Audit Remediations)
+- **Completed Tasks:** Verified CI Run `51286091571` (`b7fa0e7`) `completed / success` (`57 passed, 4 skipped` in-container + `5 passed` host Node.js parity = `61/61` unique tests); conducted independent external audit across spatial hazard locality, counterfactual client custom-incident isolation, GIS provenance & CSV ingestion columns, historical replay zero-TP precision, PostgreSQL table-owner vs non-owner role caveat, and skipped tests.
+- **Defects Found & Fixed (`5`):**
+  1. Per-asset intersecting flood polygon depth/wind matching in `evaluate_physical_fragility_if_supplied()` (`app/core/gis_workspace.py`) + `calibrated_shock_ids` union (`app/routers/gis.py`).
+  2. Guarded `runCounterfactualAdvisorUI()` with `state.customIncidents.length === 0` (`js/app.js`, synced `static/js/app.js`).
+  3. Scoped `is_authorized_demo_template` strictly to `[DEMO]`/`[TEMPLATE]`/`SYNTHETIC` tags and added unit-normalized engineering/fragility column parsing to `csv_to_geojson_collection()` (`app/core/gis_ingestion.py`).
+  4. Prevented zero-TP historical replay cases from reporting `precision=1.0` when `fn > 0` (`app/core/historical_replay.py`).
+  5. Clarified non-owner runtime DB role requirement and CI Run `51286091571` exact numbers across `FINAL_SECURITY_AUDIT_REPORT.md`, `FINAL_KNOWN_LIMITATIONS.md`, `FINAL_TEST_AND_BENCHMARK_REPORT.md`, and authored `FINAL_INDEPENDENT_ACCEPTANCE_AUDIT.md`.
+- **Re-Verification:** `pytest tests/test_digitwin.py -v` (`61 passed, 1 warning in 12.76s`), `scripts/benchmark_load.py` (`36/36 HTTP 200`, `p50=205.49ms`, `p95=473.04ms`), `node --check`, static mirror SHA equality. Pushing cleanly for final CI verification on the remediated commit.

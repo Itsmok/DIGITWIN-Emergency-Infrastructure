@@ -2288,7 +2288,7 @@ function renderCounterfactualResults(data) {
 }
 
 window.runCounterfactualAdvisorUI = async function() {
-  if (state.apiAvailable) {
+  if (state.apiAvailable && state.customIncidents.length === 0) {
     try {
       const qs = new URLSearchParams({
         scenario_id: state.activeScenario,

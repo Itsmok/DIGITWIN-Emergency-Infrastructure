@@ -90,7 +90,7 @@ def evaluate_historical_replay(event_payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Zero matching (asset_id, checkpoint) observations found.")
 
     state_agreement_pct = round((exact_matches / total_obs) * 100.0, 2)
-    precision = round((tp / (tp + fp)), 4) if (tp + fp) > 0 else 1.0
+    precision = round((tp / (tp + fp)), 4) if (tp + fp) > 0 else (1.0 if fn == 0 else 0.0)
     recall = round((tp / (tp + fn)), 4) if (tp + fn) > 0 else 1.0
     f1 = round((2 * precision * recall / (precision + recall)), 4) if (precision + recall) > 0 else 0.0
 

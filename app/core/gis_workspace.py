@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.core.graph_engine import CascadeSimulationEngine, classify_edge_service
-from app.core.spatial_hazard import haversine_distance_m
+from app.core.spatial_hazard import haversine_distance_m, point_intersects_geojson
 
 INFRA_SECTORS = ("PWR", "WTR", "MED", "TEL", "TRN")
 HAZARD_LAYER_TYPES = ("flood_inundation_zone", "cyclone_exposure_zone", "disaster_prone_zone")
@@ -162,14 +162,25 @@ def evaluate_physical_fragility_if_supplied(
     max_depth_m: Optional[float] = None
     max_wind_kmph: Optional[float] = _safe_float(hazard_wind_kmph)
 
+    poly_hazards = [
+        hf for hf in hazard_features
+        if (hf.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon")
+    ]
+    non_poly_depth: Optional[float] = None
+    non_poly_wind: Optional[float] = _safe_float(hazard_wind_kmph)
+
     for hf in hazard_features:
         props = hf.get("properties") or {}
         d = _safe_float(props.get("depth_m") or props.get("depth_max_m"))
+        w = _safe_float(props.get("wind_gust_kmph"))
         if d is not None:
             max_depth_m = d if max_depth_m is None else max(max_depth_m, d)
-        w = _safe_float(props.get("wind_gust_kmph"))
+            if (hf.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                non_poly_depth = d if non_poly_depth is None else max(non_poly_depth, d)
         if w is not None:
             max_wind_kmph = w if max_wind_kmph is None else max(max_wind_kmph, w)
+            if (hf.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                non_poly_wind = w if non_poly_wind is None else max(non_poly_wind, w)
 
     calibrated_shock_ids: List[str] = []
     calibrated_surviving_ids: List[str] = []
@@ -183,15 +194,29 @@ def evaluate_physical_fragility_if_supplied(
         fail_depth = _safe_float(a.get("flood_failure_depth_m"))
         wind_limit = _safe_float(a.get("wind_design_kmph"))
 
+        local_depth = non_poly_depth
+        local_wind = non_poly_wind
+        lat_f, lng_f = _safe_float(a.get("lat")), _safe_float(a.get("lng"))
+        if lat_f is not None and lng_f is not None:
+            for hf in poly_hazards:
+                if point_intersects_geojson(lat_f, lng_f, hf):
+                    props = hf.get("properties") or {}
+                    d = _safe_float(props.get("depth_m") or props.get("depth_max_m"))
+                    w = _safe_float(props.get("wind_gust_kmph"))
+                    if d is not None:
+                        local_depth = d if local_depth is None else max(local_depth, d)
+                    if w is not None:
+                        local_wind = w if local_wind is None else max(local_wind, w)
+
         matched_rule = False
         failed = False
-        if max_depth_m is not None and plinth is not None and fail_depth is not None:
+        if local_depth is not None and plinth is not None and fail_depth is not None:
             matched_rule = True
-            if (max_depth_m - plinth) >= fail_depth:
+            if (local_depth - plinth) >= fail_depth:
                 failed = True
-        if max_wind_kmph is not None and wind_limit is not None:
+        if local_wind is not None and wind_limit is not None:
             matched_rule = True
-            if max_wind_kmph >= wind_limit:
+            if local_wind >= wind_limit:
                 failed = True
 
         if not matched_rule:
