@@ -13,10 +13,10 @@
 
 To prevent any conflation of prototype software with an approved operational emergency system, every workstream in this programme explicitly maps to three sequential readiness gates:
 
-| Readiness Tier | Purpose & Scope | Minimum Entry Requirements | Current Status (`df41ce9` / `a2da5c2`) |
+| Readiness Tier | Purpose & Scope | Minimum Entry Requirements | Current Status (`feat/apsdma-phase2-scientific-validation`) |
 | :--- | :--- | :--- | :--- |
-| **Tier 1: Formal APSDMA Technical Proposal & Demo** | Technical briefing using synthetic `[DEMO]` corridors (`Bhimavaram: 22`, `Palakollu: 10`, `Kaza: 0`) | Deterministic prototype, explicit disclaimers, zero fabricated claims, clean reproducible launch, proposal package | **ACHIEVED FOR DEMO** (subject to adding remaining Phase 7 proposal artefacts below) |
-| **Tier 2: Controlled District Institutional Pilot (12–16 Weeks)** | Non-operational shadow evaluation in 1–2 West Godavari mandals/municipalities using authorized agency layers | PostgreSQL/PostGIS runtime integration, verified Linux/Docker + OR-Tools `CBC`, `strict` RBAC + TLS + Redis shared rate limiters, spatial polygon exposure, historical calibration protocol, internal + CERT-In VAPT gate | **NOT YET READY** (Target of Phases 1–7 of this Roadmap) |
+| **Tier 1: Formal APSDMA Technical Proposal & Demo** | Technical briefing using synthetic `[DEMO]` corridors (`Bhimavaram: 22`, `Palakollu: 10`, `Kaza: 0`) | Deterministic prototype, explicit disclaimers, zero fabricated claims, clean reproducible launch, proposal package | **COMPLETE & VERIFIED** (`61/61` CI tests, live desktop/mobile browser QA `0` errors) |
+| **Tier 2: Controlled District Institutional Pilot (12–16 Weeks)** | Non-operational shadow evaluation in 1–2 West Godavari mandals/municipalities using authorized agency layers | PostgreSQL/PostGIS runtime integration, verified Linux/Docker + OR-Tools `CBC`/`SCIP`, `strict` RBAC + TLS + Redis shared rate limiters, spatial polygon exposure, historical calibration protocol, internal + CERT-In VAPT gate | **SOFTWARE & STAGING CI COMPLETE (`T1.1`–`T6.1` coded & Linux-verified in CI); PENDING EXTERNAL HOST, AGENCY DATA & CERT-In VAPT** |
 | **Tier 3: Operational Government Deployment** | State-scale SEOC/DEOC advisory integration across districts with high availability | Completed Pilot Go/No-Go sign-off, formal Government/APSDMA sanction, approved state data-center/cloud custody (e.g., APSDC/NIC), automated SCADA/IMD feeds (if authorized), SOC/SIEM & DR drills | **OUT OF CURRENT CODE SCOPE** (Deferred pending Tier 2 results) |
 
 ---

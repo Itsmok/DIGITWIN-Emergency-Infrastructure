@@ -2288,7 +2288,7 @@ function renderCounterfactualResults(data) {
 }
 
 window.runCounterfactualAdvisorUI = async function() {
-  if (useBackendAPI()) {
+  if (state.apiAvailable) {
     try {
       const qs = new URLSearchParams({
         scenario_id: state.activeScenario,
@@ -2307,9 +2307,9 @@ window.runCounterfactualAdvisorUI = async function() {
       });
       if (state.manualFaultIds.size > 0) qs.set('fault_ids', Array.from(state.manualFaultIds).join(','));
       if (state.repairedIds.size > 0) qs.set('repaired_ids', Array.from(state.repairedIds).join(','));
-      const res = await fetch(`${API_BASE_URL}/optimizer/counterfactuals?${qs.toString()}`, {
+      const res = await fetch(`${API_PREFIX}/optimizer/counterfactuals?${qs.toString()}`, {
         method: 'POST',
-        headers: buildApiHeaders()
+        headers: getApiHeaders({ 'Content-Type': 'application/json' })
       });
       if (res.ok) {
         renderCounterfactualResults(await res.json());
@@ -3448,7 +3448,7 @@ window.runSensitivityAnalysisUI = async function() {
   const loPct = pctAbs === 0 ? 0.0 : -Math.abs(pctAbs);
   const hiPct = pctAbs === 0 ? 0.0 : Math.abs(pctAbs);
 
-  if (useBackendAPI()) {
+  if (state.apiAvailable) {
     try {
       const payload = {
         scenario_id: state.activeScenario,
@@ -3467,9 +3467,9 @@ window.runSensitivityAnalysisUI = async function() {
         ensemble_samples: ensemble,
         random_seed: 42
       };
-      const res = await fetch(`${API_BASE_URL}/simulation/sensitivity`, {
+      const res = await fetch(`${API_PREFIX}/simulation/sensitivity`, {
         method: 'POST',
-        headers: buildApiHeaders(),
+        headers: getApiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
       if (res.ok) {
@@ -3571,11 +3571,26 @@ window.downloadReport = function(format = 'csv') {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 
     if (state.apiAvailable && state.customIncidents.length === 0) {
-      window.open(
-        `${API_PREFIX}/export/report/csv?scenario_id=${encodeURIComponent(scenario)}&region=${encodeURIComponent(region)}&time_hour=${time}&cyclone_severity=${encodeURIComponent(state.cycloneSeverity)}&surge_radius_km=${state.cycloneSurgeKm}`,
-        '_blank'
-      );
-      showToast('Downloading server-generated CSV assessment report...', 'success');
+      const csvUrl = `${API_PREFIX}/export/report/csv?scenario_id=${encodeURIComponent(scenario)}&region=${encodeURIComponent(region)}&time_hour=${time}&cyclone_severity=${encodeURIComponent(state.cycloneSeverity)}&surge_radius_km=${state.cycloneSurgeKm}`;
+      fetch(csvUrl, { headers: getApiHeaders() })
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.blob();
+        })
+        .then(blob => {
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objUrl;
+          a.download = `DIGITWIN_Assessment_${region}_${timestamp}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(objUrl);
+          showToast('Downloaded server-generated CSV assessment report.', 'success');
+        })
+        .catch(() => {
+          window.open(csvUrl, '_blank');
+        });
       return;
     }
 

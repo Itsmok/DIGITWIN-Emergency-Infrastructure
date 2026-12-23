@@ -84,3 +84,17 @@
 - **Live Nginx HTTPS RBAC & Audit Check (`phase2_m24_live_https.txt`):** Anonymous `POST /api/v1/simulation/sensitivity` rejected `401`; operator `GET /uncertainty-register` returned `200` (`12` parameters); cross-district `palakollu` sweep rejected `403`; invalid bound rejected `422`; valid Bhimavaram `23`-run sweep returned `200` and persisted `SENSITIVITY_ANALYSIS` to `/api/v1/audit/logs`; `verify_live_stack.py --rpm-limit 120` passed live HTTP `429` at request `#121`.
 - **Production Controls Preserved:** Live Compose `.env` remains `DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_RATE_LIMIT_RPM=120`, `DIGITWIN_REQUIRE_REDIS=true`, `DIGITWIN_REQUIRE_ORTOOLS=1`.
 - **Verdict:** **M2.1, M2.2, M2.3, and M2.4 are completely Linux-verified (`57/57` unique tests passed in Run `51281539311`)**.
+
+---
+
+## 7. Complete Phase 2 + M2.5 / T4.1 / T5.2 Linux Validation (GitHub Actions Run `51284034279`)
+
+- **Workflow Run:** **`51284034279`** — **PASSED** ([Run URL](https://github.com/Itsmok/DIGITWIN-Emergency-Infrastructure/actions/runs/51284034279), Artifact ID `17641228347`: `phase2-linux-validation-logs`)
+- **Verified Commit SHA:** `a7df708db5abb99af2bf3a4e825cac37635a7e2f` (`a7df708`)
+- **Environment Observed:** `Ubuntu 24.04` (`Linux 7.0.0-1018-aws x86_64`), `Docker 28.0.4`, `Compose v2.38.2`, `Node.js v22.23.5`, `Python 3.11.18`, `ortools 9.15.6755`, **`SCIP 10.0.0 [LP solver: SoPlex 8.0.0]`**, **`Cbc 2.10.12`**, **`PostGIS 3.4.3`**, `Redis 7`, `Nginx 1.27`.
+- **New M2.5 / T4.1 / T5.2 Linux Verifications (`verify_phase2_linux.py` + `phase2_m24_live_https.txt`):**
+  - `st_dwithin_workspace_query_verified: true` executed live against `PostGIS 3.4.3`.
+  - Live Nginx HTTPS check verified `/api/health/live` (`200 alive`), `/api/health/ready` (`200 ready`, `redis_ready: true`), `POST /api/v1/optimizer/counterfactuals` (`200`, `7` marginal resource advisors), `POST /api/v1/simulation/sensitivity` (`200`, `23` scenarios), strict `401`/`403`/`422` enforcement, `SENSITIVITY_ANALYSIS` audit persistence, and `verify_live_stack.py --rpm-limit 120` HTTP `429` at request `#121`.
+- **Combined Linux Test Counts:**
+  - **In-Container Full Suite (`DIGITWIN_REQUIRE_ORTOOLS=1`, `DIGITWIN_REQUIRE_POSTGIS=1`):** **`57 passed, 4 skipped, 1 warning in 4.35s`** (`4` Node.js parity tests skipped inside `python:3.11-slim`).
+  - **Host Ubuntu `.ci-venv` + Node.js Parity Suite (`-k "parity or counterfactual"`):** **`5 passed, 56 deselected, 1 warning in 4.14s`** (`test_m21_*`, `test_m23_*`, `test_m24_*`, and `test_t41_counterfactual_bottleneck_and_marginal_resource_advisor`) → **`61/61` unique automated tests passed in Ubuntu 24.04 CI with zero failures**.
