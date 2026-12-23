@@ -42,5 +42,14 @@
 
 ---
 
-## 3. Linux CI Execution Status (Target: `feat/apsdma-public-demo-delivery`)
-- Pending push of `feat/apsdma-public-demo-delivery` in **Phase F** (will verify live `OR-Tools SCIP 10.0.0`/`Cbc 2.10.12` + `PostGIS 3.4.3` + `Redis 7` + `Nginx 1.27` on Ubuntu 24.04 across all `62` tests).
+## 3. Linux CI Execution Status (`feat/apsdma-public-demo-delivery` — Commit `7dafd48`)
+- **GitHub Actions Workflow:** `Phase 2 Scientific & Solver Linux Validation` (`.github/workflows/phase2-linux-validation.yml`)
+- **Run ID & URL:** [`51419522933`](https://github.com/Itsmok/DIGITWIN-Emergency-Infrastructure/actions/runs/51419522933) — **`completed / success`** (`2026-12-23T19:30:49Z` – `19:33:13Z`)
+- **Commit Verified:** `7dafd48a74ded69ae44b7a4b2004f7f9b798ba97` (no source/test/template code changed after this commit; only documentation recording CI results follows with `[skip ci]`)
+- **Runner & Stack Environment:** Ubuntu 24.04 (`Linux 7.0.0-1020-azure x86_64`), Docker `28.0.4`, Compose `v2.38.2`, Node.js `v22.23.5`, Python `3.11.18`, `ortools 9.15.6755`, PostgreSQL + `PostGIS 3.4.3`, `Redis`, `Nginx` TLS reverse proxy, 2 Uvicorn workers (`PIDs ['10', '9']`).
+- **Executed Suite Counts (`62 / 62` unique tests verified):**
+  - Inside Linux container (`strict` OR-Tools MIP + live `PostGIS 3.4.3`): **`58 passed, 4 skipped`** (`7.36s` — the `4` skipped are host-Node JS parity tests skipped in the Node-free container).
+  - Host Ubuntu `Node.js v22.23.5` parity step: **`5 passed, 57 deselected`** (`4.95s` — covering all `4` JS parity tests plus `test_t41_counterfactual_bottleneck_and_marginal_resource_advisor`).
+- **Live Solver, Security & Smoke Checks Observed:**
+  - `SCIP 10.0.0 [LP solver: SoPlex 8.0.0]` & `Cbc 2.10.12` both returned `OPTIMAL` (`objective=100.0`) on synthetic MIP verification and matched objectives across 6 benchmark scenarios.
+  - Nginx HTTPS proxy: HTTP->HTTPS redirect, ACME endpoint, strict mode anonymous rejection, cross-district `403` isolation, Point+Polygon GIS persistence, CSV+HTML exports, Redis shared `429` rate limit (`#121` for `198.51.100.77`), cross-worker token revocation, brute-force lockout, and live HTTPS `M2.4+M2.5+T4.1+T5.2` 23-run SCIP/CBC sweep all **PASSED**.
