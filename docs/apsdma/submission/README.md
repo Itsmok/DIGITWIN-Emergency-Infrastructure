@@ -9,6 +9,11 @@
 
 ---
 
+## Executive Presentation & Formal Proposal Deliverables
+
+- **Formal APSDMA Technical Proposal (PDF, 7 pages):** [`DIGITWIN_APSDMA_Technical_Proposal.pdf`](./DIGITWIN_APSDMA_Technical_Proposal.pdf)
+- **Executive Government Briefing Deck (PPTX, 12 slides):** [`DIGITWIN_APSDMA_Executive_Presentation.pptx`](./DIGITWIN_APSDMA_Executive_Presentation.pptx)
+
 ## Complete 10-Item APSDMA Submission Index
 
 Every submission item below links directly to its validated repository deliverable without duplicating redundant documents:
