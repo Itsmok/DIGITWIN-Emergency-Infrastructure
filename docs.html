@@ -24,7 +24,7 @@
           <span class="font-extrabold text-white text-base tracking-tight">DIGI<span class="text-cyan-400">TWIN</span> API DOCS</span>
           <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">OPENAPI 3.0 SPEC</span>
         </div>
-        <div class="text-[11px] text-slate-400">Emergency Infrastructure Decision Support Platform • PS-19</div>
+        <div class="text-[11px] text-slate-400">Emergency Infrastructure Decision Support Platform • APSDMA Evaluation</div>
       </div>
     </div>
 
@@ -228,12 +228,26 @@
         <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
           <div class="flex items-center gap-2.5 font-mono text-xs">
             <span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">GIS INGEST</span>
-            <span class="font-bold text-white">/api/v1/gis/validate • /import/geojson • /import/csv</span>
+            <span class="font-bold text-white">/api/v1/gis/validate • /import/geojson • /datasets/{id}/simulate</span>
           </div>
           <span class="text-[11px] text-cyan-400 font-mono">EPSG:4326 Provenance</span>
         </div>
         <div class="p-4 space-y-2 text-xs text-slate-300">
-          <p>Validates authorized GeoJSON &amp; CSV spatial layers (CRS check, missing-coord &amp; duplicate detection, AP extent warnings) plus <code class="font-mono">GET /api/v1/simulation/validate-topology</code> DAG cycle verification.</p>
+          <p>Validates authorized GeoJSON &amp; CSV spatial layers (CRS check, missing-coord, ring validity &amp; duplicate detection), couples uploaded layers into isolated digital twin simulations (<code class="font-mono">/datasets/{dataset_id}/simulate</code>), and checks graph cycles via <code class="font-mono">GET /api/v1/simulation/validate-topology</code>.</p>
+        </div>
+      </div>
+
+      <!-- ENDPOINT 8: BOUNDED SENSITIVITY, COUNTERFACTUALS & PROBES -->
+      <div class="rounded-xl bg-slate-900 border border-slate-800 overflow-hidden">
+        <div class="p-3.5 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 font-mono text-xs">
+            <span class="px-2 py-0.5 rounded bg-purple-950 text-purple-400 border border-purple-800 font-bold">SCIENTIFIC / OPS</span>
+            <span class="font-bold text-white">/simulation/sensitivity • /optimizer/counterfactuals • /api/health/ready</span>
+          </div>
+          <span class="text-[11px] text-purple-400 font-mono">M2.4 / T4.1 / T5.2</span>
+        </div>
+        <div class="p-4 space-y-2 text-xs text-slate-300">
+          <p><code class="text-cyan-300 font-mono">POST /api/v1/simulation/sensitivity</code> runs deterministic ±% OAT and seeded multi-parameter sweeps cleanly labeled as synthetic exploration (not calibrated probabilities). <code class="text-cyan-300 font-mono">POST /api/v1/optimizer/counterfactuals</code> evaluates single-node fragility &amp; +1 resource unlocks. <code class="text-cyan-300 font-mono">GET /api/health/live</code> &amp; <code class="font-mono">/ready</code> provide fail-closed readiness probes.</p>
         </div>
       </div>
 

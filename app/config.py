@@ -28,6 +28,7 @@ class Settings:
 
     # Security & RBAC ('demo' allows showcase access + optional role sign-in; 'strict' enforces JWT/Bearer RBAC)
     AUTH_MODE: str = os.getenv("DIGITWIN_AUTH_MODE", "demo").strip().lower()
+    PUBLIC_DEMO_READONLY: bool = os.getenv("DIGITWIN_PUBLIC_DEMO_READONLY", "false").strip().lower() in ("1", "true", "yes")
     _ENV_SECRET = os.getenv("DIGITWIN_SECRET_KEY", "").strip()
     SECRET_KEY: str = _ENV_SECRET if _ENV_SECRET else secrets.token_urlsafe(32)
     HAS_CONFIGURED_SECRET: bool = bool(_ENV_SECRET)

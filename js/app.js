@@ -51,6 +51,7 @@ function escapeHtml(value) {
 // ============================================================================
 const state = {
   apiAvailable: false,
+  publicDemoReadonly: false,
   apiEngineLabel: 'In-Browser Engine',
   activeTab: 'map',
   activeRegion: 'bhimavaram', // Default: Central District (Bhimavaram)
@@ -228,11 +229,18 @@ async function detectBackendAvailability() {
         const info = await res.json();
         if (info && info.status === 'healthy') {
           state.apiAvailable = true;
+          state.publicDemoReadonly = Boolean(info.public_demo_readonly);
           state.ortoolsAvailable = Boolean(info.ortools_available);
           if (solverModeEl) {
             solverModeEl.textContent = info.ortools_available ? 'Google OR-Tools MIP (API)' : 'Heuristic Knapsack (API)';
           }
           if (graphModeEl) graphModeEl.textContent = 'NetworkX Engine';
+          const pubBadge = document.getElementById('bannerPublicAccessBadge');
+          if (pubBadge) {
+            pubBadge.textContent = state.publicDemoReadonly
+              ? (info.ortools_available ? 'Public Read-Only • OR-Tools MIP' : 'Public Read-Only • FastAPI')
+              : (info.ortools_available ? 'API Connected • OR-Tools MIP' : 'API Connected • Heuristic');
+          }
           return;
         }
       }
@@ -1595,6 +1603,7 @@ async function fetchOptimizationPlan() {
         renderStrategyComparisonTable(data.strategy_comparisons);
         renderResourcePlannerTable(data.actions, data.allocated_resources, r, data.solver_engine);
         updateWorkflowStage5(data.actions);
+        updateAPSDMADecisionBrief();
         return;
       }
     } catch (e) {
@@ -2006,6 +2015,7 @@ function runLocalOptimization() {
   renderStrategyComparisonTable(comparisons);
   renderResourcePlannerTable(primary.actions, primary.allocated, avail, solverLabel);
   updateWorkflowStage5(primary.actions);
+  updateAPSDMADecisionBrief();
 }
 
 function renderOptimizerResourceSummary(allocated = {}, avail = {}) {
@@ -2747,7 +2757,7 @@ window.simulateRepairAsset = async function(assetId) {
   state.repairedIds.add(assetId);
   state.manualFaultIds.delete(assetId);
 
-  if (state.apiAvailable && !assetId.startsWith('inc-')) {
+  if (state.apiAvailable && !state.publicDemoReadonly && !assetId.startsWith('inc-')) {
     try {
       const resp = await fetch(`${API_PREFIX}/assets/${assetId}/repair`, { method: 'POST', headers: getApiHeaders() });
       if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
@@ -2766,7 +2776,8 @@ window.simulateRepairAsset = async function(assetId) {
   }
 
   fetchSimulationState();
-  showToast(`🔧 Repaired ${asset ? asset.name : assetId}. Re-energized downstream feeders.`, 'success');
+  const scopeNote = state.publicDemoReadonly ? ' (session-only; shared demo DB read-only)' : '';
+  showToast(`🔧 Repaired ${asset ? asset.name : assetId}. Re-energized downstream feeders${scopeNote}.`, 'success');
 };
 
 window.openFaultModal = function(assetId) {
@@ -2807,7 +2818,7 @@ window.confirmTriggerFault = async function() {
   state.manualFaultIds.add(assetId);
   state.repairedIds.delete(assetId);
 
-  if (state.apiAvailable && !assetId.startsWith('inc-')) {
+  if (state.apiAvailable && !state.publicDemoReadonly && !assetId.startsWith('inc-')) {
     try {
       const resp = await fetch(`${API_PREFIX}/assets/${assetId}/fault`, { method: 'POST', headers: getApiHeaders() });
       if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
@@ -2820,7 +2831,8 @@ window.confirmTriggerFault = async function() {
 
   closeFaultModal();
   fetchSimulationState();
-  showToast(`⚡ Injected manual physical fault on ${assetId}. Recalculating cascade blast radius...`, 'danger');
+  const scopeNote = state.publicDemoReadonly ? ' (session-only; shared demo DB protected)' : '';
+  showToast(`⚡ Injected manual physical fault on ${assetId}. Recalculating cascade blast radius${scopeNote}...`, 'danger');
 };
 
 // ============================================================================
@@ -3670,6 +3682,98 @@ window.openAboutModal = function() {
 window.closeAboutModal = function() {
   const modal = document.getElementById('aboutModal');
   if (modal) modal.classList.add('hidden');
+};
+
+window.openGuidedTourModal = function() {
+  const modal = document.getElementById('guidedTourModal');
+  if (modal) modal.classList.remove('hidden');
+};
+
+window.closeGuidedTourModal = function() {
+  const modal = document.getElementById('guidedTourModal');
+  if (modal) modal.classList.add('hidden');
+};
+
+window.toggleDecisionBrief = function() {
+  const body = document.getElementById('apsdmaDecisionBriefBody');
+  const btn = document.getElementById('btnToggleBrief');
+  if (!body || !btn) return;
+  const hidden = body.classList.toggle('hidden');
+  btn.textContent = hidden ? 'Show' : 'Hide';
+};
+
+function updateAPSDMADecisionBrief() {
+  const scenEl = document.getElementById('briefScenarioText');
+  const vulnEl = document.getElementById('briefVulnerabilityText');
+  const recEl = document.getElementById('briefRecommendationText');
+  const upliftEl = document.getElementById('briefUpliftBadge');
+  if (!scenEl || !vulnEl || !recEl || !upliftEl) return;
+
+  const regAssets = state.assets.filter(a => a.region === state.activeRegion);
+  const scenNames = {
+    flood: 'Riverine Flood Exposure (EPSG:4326 Polygon)',
+    cyclone: `Coastal Cyclone (${(state.cycloneSeverity || 'cat4').toUpperCase()}, ${state.cycloneSurgeKm} km reach)`,
+    grid_trip: 'Baseload Thermal Grid Trip',
+    normal: 'Nominal Operating Baseline'
+  };
+  scenEl.textContent = `${scenNames[state.activeScenario] || state.activeScenario} • ${state.activeRegion.toUpperCase()} at T+${state.simTime}h`;
+
+  const badAssets = regAssets.filter(a => a.status !== 'operational');
+  const disrupted = regAssets.filter(a => a.status === 'disrupted');
+  if (regAssets.length === 0) {
+    vulnEl.textContent = 'No simulated assets in selected bounding region.';
+  } else if (badAssets.length === 0) {
+    vulnEl.textContent = `All ${regAssets.length} simulated assets nominal (100% capacity).`;
+  } else {
+    const topDown = (disrupted.length ? disrupted : badAssets).slice(0, 2).map(a => a.id).join(', ');
+    vulnEl.textContent = `${disrupted.length} disrupted, ${badAssets.length - disrupted.length} on backup/degraded (${topDown}${badAssets.length > 2 ? '...' : ''}) via spatial exposure & upstream cascades.`;
+  }
+
+  const plan = state.optimizationPlan || {};
+  const feasible = (plan.actions || []).filter(a => a.is_feasible);
+  if (feasible.length > 0) {
+    const top = feasible[0];
+    recEl.textContent = `#1 Deploy to ${top.asset_id} (${top.scheduled_start_hr ?? 0}h–${top.scheduled_finish_hr ?? top.repair_time_hrs ?? 4}h) — unlocks ${top.downstream_beneficiaries_count} downstream nodes.`;
+  } else if (badAssets.length === 0) {
+    recEl.textContent = 'No dispatch required; standby monitoring active.';
+  } else {
+    recEl.textContent = 'Infeasible under current shift/equipment limits; relax bottlenecks in Resource Planner.';
+  }
+  const netGain = plan.net_resilience_gain_pct ?? 0;
+  const dirGain = plan.direct_resilience_gain_pct ?? 0;
+  const indGain = plan.indirect_resilience_gain_pct ?? 0;
+  upliftEl.textContent = `Net Uplift: +${netGain}% (${dirGain}% direct + ${indGain}% cascade)`;
+}
+
+window.runGuidedDemoStage = async function(stage) {
+  closeGuidedTourModal();
+  if (state.activeRegion !== 'bhimavaram') {
+    await selectRegion('bhimavaram');
+  }
+  if (stage === 1) {
+    setDisasterScenario('flood');
+    switchTab('map');
+    showToast('Stage 1: Bhimavaram Flood Polygon spatial intersection at T+0h.', 'info');
+  } else if (stage === 2) {
+    setDisasterScenario('flood');
+    state.simTime = 4;
+    updateClockDisplay();
+    await fetchSimulationState();
+    switchTab('graph');
+    showToast('Stage 2: Advanced Flood clock to T+4h — observe battery depletion cascades.', 'warning');
+  } else if (stage === 3) {
+    setDisasterScenario('cyclone');
+    state.simTime = 2;
+    updateClockDisplay();
+    await fetchSimulationState();
+    switchTab('recovery');
+    await runCounterfactualAdvisorUI();
+    showToast('Stage 3: Cat-4 Cyclone recovery queue & T4.1 bottleneck counterfactuals.', 'success');
+  } else if (stage === 4) {
+    switchTab('analytics');
+    await runSensitivityAnalysisUI();
+    showToast('Stage 4: M2.4 ±20% Bounded Sensitivity Sweep (synthetic parameter envelope).', 'info');
+  }
 };
 
 window.openReportModal = function() {

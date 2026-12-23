@@ -180,6 +180,14 @@ def resolve_principal(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if settings.PUBLIC_DEMO_READONLY:
+        return {
+            "username": "public_demo_viewer",
+            "role": "readonly_analyst",
+            "district_scope": "all",
+            "authenticated": "false",
+        }
+
     return {
         "username": "demo_showcase_operator",
         "role": "district_operator",

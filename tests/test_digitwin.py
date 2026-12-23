@@ -2490,6 +2490,41 @@ def test_t52_health_liveness_and_readiness_fail_closed_probes():
         main_mod.db_get_health_diagnostics = old_fn
 
 
+def test_public_demo_readonly_protection_and_render_contract():
+    """Verifies public demo read-only mode blocks DB mutations & admin tokens while keeping simulation/optimizer interactive."""
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from main import app
+
+    old_auth = settings.AUTH_MODE
+    old_ro = settings.PUBLIC_DEMO_READONLY
+    try:
+        settings.AUTH_MODE = "demo"
+        settings.PUBLIC_DEMO_READONLY = True
+        client = TestClient(app)
+
+        h = client.get("/api/health")
+        assert h.status_code == 200 and h.json()["public_demo_readonly"] is True
+
+        # Anonymous simulation, optimization, sensitivity, counterfactuals, and CSV export MUST remain functional
+        assert client.post("/api/v1/simulation/run", json={"scenario_id": "flood", "region": "bhimavaram", "time_hour": 0}).status_code == 200
+        assert client.post("/api/v1/optimizer/solve?scenario_id=flood&region=bhimavaram").status_code == 200
+        assert client.post("/api/v1/optimizer/counterfactuals?scenario_id=flood&region=bhimavaram").status_code == 200
+        assert client.post("/api/v1/simulation/sensitivity", json={"scenario_id": "flood", "region": "bhimavaram", "steps_per_parameter": 2}).status_code == 200
+        assert client.get("/api/v1/export/report/csv?scenario_id=flood&region=bhimavaram").status_code == 200
+
+        # Persistent DB mutations & privilege escalation MUST be blocked (403)
+        assert client.post("/api/v1/assets/pwr-4/fault").status_code == 403
+        assert client.post("/api/v1/assets/pwr-4/repair").status_code == 403
+        assert client.post("/api/v1/auth/demo-token", json={"role": "district_operator", "username": "probe"}).status_code == 403
+        assert client.post("/api/v1/auth/demo-token", json={"role": "system_admin", "username": "probe"}).status_code == 403
+        assert client.post("/api/v1/auth/demo-token", json={"role": "readonly_analyst", "username": "probe"}).status_code == 200
+    finally:
+        settings.AUTH_MODE = old_auth
+        settings.PUBLIC_DEMO_READONLY = old_ro
+
+
+
 
 
 

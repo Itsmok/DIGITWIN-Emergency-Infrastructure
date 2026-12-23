@@ -172,6 +172,11 @@ def issue_demo_evaluation_token(req: DemoRoleTokenRequest, request: Request):
         )
     if req.role not in VALID_ROLES:
         raise HTTPException(status_code=422, detail=f"Invalid role '{req.role}'.")
+    if settings.PUBLIC_DEMO_READONLY and req.role != "readonly_analyst":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public read-only demonstration mode restricts evaluation tokens to 'readonly_analyst'.",
+        )
 
     token = create_access_token(username=req.username, role=req.role, district_scope="all", ttl_minutes=60)
     db_write_audit_log(

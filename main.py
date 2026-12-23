@@ -114,6 +114,7 @@ def health_check():
         "version": settings.VERSION,
         "mode": "FastAPI Microservice",
         "auth_mode": settings.AUTH_MODE,
+        "public_demo_readonly": settings.PUBLIC_DEMO_READONLY,
         "ortools_available": ORTOOLS_AVAILABLE,
         "shared_rate_limit_backend": "redis" if shared_store.is_enabled() else "in_memory",
         "database": db_diag,

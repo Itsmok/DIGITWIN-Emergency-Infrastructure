@@ -55,3 +55,12 @@ Branch: `feat/apsdma-phase2-scientific-validation`
   4. Prevented zero-TP historical replay cases from reporting `precision=1.0` when `fn > 0` (`app/core/historical_replay.py`).
   5. Clarified non-owner runtime DB role requirement and CI Run `51286091571` exact numbers across `FINAL_SECURITY_AUDIT_REPORT.md`, `FINAL_KNOWN_LIMITATIONS.md`, `FINAL_TEST_AND_BENCHMARK_REPORT.md`, and authored `FINAL_INDEPENDENT_ACCEPTANCE_AUDIT.md`.
 - **Re-Verification:** `pytest tests/test_digitwin.py -v` (`61 passed, 1 warning in 12.76s`), `scripts/benchmark_load.py` (`36/36 HTTP 200`, `p50=205.49ms`, `p95=473.04ms`), `node --check`, static mirror SHA equality. Pushing cleanly for final CI verification on the remediated commit.
+
+## Entry 9 — Delivery Branch (`feat/apsdma-public-demo-delivery`): Public Demo UX, Read-Only Guard, Cloud Blueprint & Submission Dossier
+- **Verified Baseline:** Created `feat/apsdma-public-demo-delivery` cleanly from verified commit `7121678` (Ubuntu CI Run `51290854422` PASSED: `57 passed, 4 skipped` in-container + `5 passed` host Node.js parity = `61/61` unique tests).
+- **Capabilities Implemented:**
+  - `DIGITWIN_PUBLIC_DEMO_READONLY=true` security posture (`app/config.py`, `app/core/security.py`, `app/routers/auth.py`, `main.py`, `js/app.js`), isolating anonymous web visitors to `readonly_analyst` while preserving full interactive simulation, session fault/repair simulation, OR-Tools optimization, `T4.1` counterfactuals, `M2.4` sweeps, and CSV/HTML reports.
+  - Persistent `SYNTHETIC [DEMO]` top disclaimer strip, live `APSDMA Decision Brief (Simulated)` map overlay card, and 4-stage interactive `APSDMA Guided Demo` walkthrough (`index.html`, `js/app.js`, updated `docs.html`, synced `static/*`).
+  - `render.yaml` Blueprint + `Dockerfile` `$PORT`-aware `HEALTHCHECK` for zero-laptop single-container cloud HTTPS hosting (`SCIP`/`CBC` enabled).
+  - Consolidated submission dossier in `docs/apsdma/submission/` (`README.md`, `PUBLIC_PROTOTYPE_ACCESS.md`, `PUBLIC_DEMO_ACCEPTANCE_TEST_REPORT.md`, and 6 curated Chromium live screenshots).
+- **Tests Executed:** `pytest tests/test_digitwin.py -v` -> **`62 passed, 0 failed, 0 skipped` (`1` warning) in `10.04s`**; Chromium desktop (`1440x900`) + mobile (`390x844`) `13/13` checks PASSED (`0` console errors, `0` failed API calls). Pushing `feat/apsdma-public-demo-delivery` for Ubuntu 24.04 CI verification.

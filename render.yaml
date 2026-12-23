@@ -1,0 +1,30 @@
+# DIGITWIN APSDMA Public Demonstration Render Blueprint
+# Deploys the containerized FastAPI + Linux OR-Tools (SCIP/CBC) + Frontend SPA as a single HTTPS web service.
+# Uses synthetic [DEMO] datasets only and enforces read-only public DB protection (DIGITWIN_PUBLIC_DEMO_READONLY=true).
+# Note: Persistent PostgreSQL/PostGIS and Redis multi-worker staging use docker-compose.yml instead.
+
+services:
+  - type: web
+    name: digitwin-apsdma-demo
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health/live
+    autoDeploy: false
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: UVICORN_WORKERS
+        value: "1"
+      - key: DIGITWIN_AUTH_MODE
+        value: "demo"
+      - key: DIGITWIN_PUBLIC_DEMO_READONLY
+        value: "true"
+      - key: DIGITWIN_REQUIRE_REDIS
+        value: "false"
+      - key: DIGITWIN_RATE_LIMIT_RPM
+        value: "120"
+      - key: DIGITWIN_SECRET_KEY
+        generateValue: true
+      - key: SQLITE_DB_PATH
+        value: "/app/data/digitwin.db"

@@ -176,6 +176,21 @@
       </div>
     </div>
 
+    <!-- PERSISTENT APSDMA SYNTHETIC PROTOTYPE DISCLAIMER & GUIDED DEMO BAR -->
+    <div id="apsdmaPrototypeBanner" class="bg-amber-950/35 border-b border-amber-600/30 px-3 py-1 flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono shrink-0 z-20">
+      <div class="flex items-center gap-2 min-w-0 text-amber-200">
+        <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold shrink-0">SYNTHETIC [DEMO]</span>
+        <span class="truncate">Non-Operational APSDMA Decision-Support Prototype (West Godavari synthetic corridors) — Not official live telemetry or forecasts.</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <span id="bannerPublicAccessBadge" class="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 text-[10px]">Showcase Mode</span>
+        <button onclick="openGuidedTourModal()" class="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-bold transition flex items-center gap-1 whitespace-nowrap">
+          <i data-lucide="compass" class="w-3 h-3"></i>
+          <span>APSDMA Guided Demo</span>
+        </button>
+      </div>
+    </div>
+
   <!-- 2. MAIN APP WORKSPACE -->
   <div class="flex-1 flex overflow-hidden">
     
@@ -324,6 +339,25 @@
               <option value="empty">Kaza / Out of Scope (0 Assets - Diagnostic Test)</option>
               <option value="custom" class="hidden" id="optCustomRegion">Custom Search Area</option>
             </select>
+          </div>
+
+          <!-- Executive APSDMA Decision Brief Card -->
+          <div id="apsdmaDecisionBrief" class="hidden md:block absolute top-4 right-4 z-[500] w-80 bg-slate-950/92 border border-cyan-500/30 rounded-xl shadow-2xl backdrop-blur-md p-3 text-xs space-y-2 pointer-events-auto">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-1.5">
+              <span class="font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i> APSDMA Decision Brief (Simulated)
+              </span>
+              <button onclick="toggleDecisionBrief()" id="btnToggleBrief" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700" title="Collapse or expand brief">Hide</button>
+            </div>
+            <div id="apsdmaDecisionBriefBody" class="space-y-1.5 text-[11px] leading-snug text-slate-300">
+              <div><strong class="text-white">Scenario:</strong> <span id="briefScenarioText">Loading simulated scenario...</span></div>
+              <div><strong class="text-amber-300">Vulnerability:</strong> <span id="briefVulnerabilityText">Evaluating spatial hazard exposure...</span></div>
+              <div><strong class="text-emerald-400">Priority Action:</strong> <span id="briefRecommendationText">Computing optimal crew dispatch...</span></div>
+              <div class="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                <span id="briefUpliftBadge" class="font-mono text-[10px] text-emerald-300">Net Uplift: --</span>
+                <button onclick="switchTab('recovery')" class="text-[10px] font-bold text-cyan-400 hover:underline">Open Recovery Plan &rarr;</button>
+              </div>
+            </div>
           </div>
 
 
@@ -1326,13 +1360,13 @@
             <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
               <strong class="text-white block font-semibold">Topological Cascading Failure Engine:</strong>
               <p class="text-slate-400 text-[11px]">
-                Built on directed dependency graph models using <strong>NetworkX</strong> (supporting both DAGs and bounded feedback cycles). Models multi-source feeder redundancy, partial operational degradation (100% &rarr; 85% &rarr; 80% &rarr; 75% &rarr; 65% &rarr; 50% &rarr; 0%), and hourly emergency battery / generator reserve depletion.
+                Double-buffered directed graph traversal using <strong>NetworkX</strong> (preserving valid mutual feedback cycles) with per-service-class redundancy rules (PWR, WTR, TEL, ACCESS), continuous edge weights, and hourly diesel/battery reserve depletion.
               </p>
             </div>
             <div class="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
-              <strong class="text-white block font-semibold">Combinatorial Recovery Optimizer:</strong>
+              <strong class="text-white block font-semibold">OR-Tools Optimizer, Sensitivity &amp; Bottlenecks:</strong>
               <p class="text-slate-400 text-[11px]">
-                Formulates dispatch via <strong>Google OR-Tools MIP</strong> (with a transparent heuristic fallback when native MIP libraries are unavailable). Allocates 6 discrete resource vectors (Teams, Technicians, Vehicles, Heavy Equipment, Dewatering Pumps, Mobile Generators) while respecting road transit blockages.
+                Computes precedence-constrained crew schedules via <strong>Google OR-Tools MIP (SCIP / CBC)</strong> on Linux (with transparent heuristic fallback on restricted Windows hosts), closed-loop net resilience uplift, T4.1 counterfactual bottlenecks, and M2.4 ±20% parameter sensitivity envelopes.
               </p>
             </div>
           </div>
@@ -1375,10 +1409,70 @@
 
       <!-- Modal Footer -->
       <div class="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs">
-        <div class="text-slate-500 font-mono text-[11px]">APSDMA Evaluation Specification • DigiTwin v2.0</div>
+        <div class="text-slate-500 font-mono text-[11px]">APSDMA Evaluation Specification • DigiTwin v1.1</div>
         <button onclick="closeAboutModal()" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold transition">
           Acknowledge & Close
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- APSDMA GUIDED LIVE DEMONSTRATION MODAL -->
+  <div id="guidedTourModal" class="modal-backdrop hidden fixed inset-0 z-[2000] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
+    <div class="bg-slate-950 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden">
+      <div class="p-4 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
+            <i data-lucide="compass" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white">APSDMA Technical Demonstration Walkthrough</h3>
+            <p class="text-xs text-slate-400">One-click interactive scenarios using synthetic [DEMO] West Godavari corridors</p>
+          </div>
+        </div>
+        <button onclick="closeGuidedTourModal()" class="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="p-5 space-y-3 overflow-y-auto text-xs">
+        <div class="p-3 rounded-lg bg-amber-950/35 border border-amber-700/40 text-amber-200 text-[11px]">
+          <strong>Demonstration Boundary:</strong> All spatial coordinates, feeder dependencies, and repair parameters shown below are synthetic benchmarks—ready for sanitized APSDMA / APTRANSCO / RWS&amp;S onboarding during a controlled district pilot.
+        </div>
+
+        <button onclick="runGuidedDemoStage(1)" class="w-full text-left p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/60 transition flex items-start justify-between gap-3">
+          <div>
+            <div class="font-bold text-cyan-300 text-xs">1. Spatial Flood Exposure &amp; GIS Mapping (Bhimavaram T+0h)</div>
+            <p class="text-slate-400 text-[11px] mt-0.5">Applies EPSG:4326 flood polygon intersection against 22 simulated assets, highlighting direct substation flooding and downstream backup reserves.</p>
+          </div>
+          <span class="px-2 py-1 rounded bg-cyan-950 text-cyan-300 border border-cyan-800 font-mono text-[10px] shrink-0">Launch &rarr;</span>
+        </button>
+
+        <button onclick="runGuidedDemoStage(2)" class="w-full text-left p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/60 transition flex items-start justify-between gap-3">
+          <div>
+            <div class="font-bold text-amber-300 text-xs">2. Time-Stepped Cascading Exhaustion (Flood T+4h)</div>
+            <p class="text-slate-400 text-[11px] mt-0.5">Advances simulation clock to T+4h, showing water pumping &amp; hospital backup batteries depleting into secondary outages.</p>
+          </div>
+          <span class="px-2 py-1 rounded bg-amber-950 text-amber-300 border border-amber-800 font-mono text-[10px] shrink-0">Launch &rarr;</span>
+        </button>
+
+        <button onclick="runGuidedDemoStage(3)" class="w-full text-left p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/60 transition flex items-start justify-between gap-3">
+          <div>
+            <div class="font-bold text-emerald-300 text-xs">3. Cat-4 Cyclone, Precedence Recovery &amp; Counterfactual Bottlenecks</div>
+            <p class="text-slate-400 text-[11px] mt-0.5">Simulates 215 km/h wind + 12 km surge, solves repair precedence (clearing blocked bridge corridors before substations), and runs leave-one-out T4.1 attribution.</p>
+          </div>
+          <span class="px-2 py-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 font-mono text-[10px] shrink-0">Launch &rarr;</span>
+        </button>
+
+        <button onclick="runGuidedDemoStage(4)" class="w-full text-left p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 hover:border-purple-500/60 transition flex items-start justify-between gap-3">
+          <div>
+            <div class="font-bold text-purple-300 text-xs">4. Bounded Parameter Sensitivity Sweep (M2.4 ±20% Envelope)</div>
+            <p class="text-slate-400 text-[11px] mt-0.5">Opens Impact Analytics and sweeps parameter uncertainty bounds to quantify resilience range, driver rankings, and repair action stability.</p>
+          </div>
+          <span class="px-2 py-1 rounded bg-purple-950 text-purple-300 border border-purple-800 font-mono text-[10px] shrink-0">Launch &rarr;</span>
+        </button>
+      </div>
+      <div class="p-3 bg-slate-900 border-t border-slate-800 flex justify-end">
+        <button onclick="closeGuidedTourModal()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold">Close</button>
       </div>
     </div>
   </div>

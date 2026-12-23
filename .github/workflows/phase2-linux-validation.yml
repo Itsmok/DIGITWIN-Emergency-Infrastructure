@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feat/apsdma-phase2-scientific-validation
+      - feat/apsdma-public-demo-delivery
 
 permissions:
   contents: read

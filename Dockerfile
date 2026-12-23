@@ -29,6 +29,6 @@ ENV UVICORN_WORKERS=2
 ENV SQLITE_DB_PATH=/app/data/digitwin.db
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:8000/api/health || exit 1
+  CMD sh -c 'curl -f "http://localhost:${PORT:-8000}/api/health/live" || exit 1'
 
 CMD ["sh", "-c", "uvicorn main:app --host ${HOST:-0.0.0.0} --port ${PORT:-8000} --workers ${UVICORN_WORKERS:-2}"]
