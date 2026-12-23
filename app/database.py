@@ -847,6 +847,61 @@ def db_list_gis_datasets() -> List[Dict[str, Any]]:
         conn.close()
 
 
+def db_get_gis_dataset(dataset_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM gis_datasets WHERE id = ?", (dataset_id,)).fetchone()
+        if not row:
+            return None
+        raw = row.pop("provenance_json", "{}")
+        if isinstance(raw, dict):
+            row["provenance"] = raw
+        else:
+            try:
+                row["provenance"] = json.loads(raw or "{}")
+            except Exception:
+                row["provenance"] = {}
+        return row
+    finally:
+        conn.close()
+
+
+def db_load_gis_workspace(
+    dataset_ids: List[str],
+    auto_infer_proximity_edges: bool = False,
+    link_radius_km: float = 5.0,
+) -> Dict[str, Any]:
+    """Loads one or more GIS datasets and their features via SQLite or PostGIS spatial connection."""
+    from app.core.gis_workspace import build_workspace_from_gis_datasets
+
+    datasets = [db_get_gis_dataset(did) for did in dataset_ids]
+    datasets = [d for d in datasets if d is not None]
+    features: List[Dict[str, Any]] = []
+    for d in datasets:
+        features.extend(db_get_imported_features(dataset_id=d["id"]))
+
+    if not is_postgres_backend():
+        return build_workspace_from_gis_datasets(
+            datasets=datasets,
+            features=features,
+            auto_infer_proximity_edges=auto_infer_proximity_edges,
+            link_radius_km=link_radius_km,
+            pg_conn=None,
+        )
+
+    conn = get_connection()
+    try:
+        return build_workspace_from_gis_datasets(
+            datasets=datasets,
+            features=features,
+            auto_infer_proximity_edges=auto_infer_proximity_edges,
+            link_radius_km=link_radius_km,
+            pg_conn=conn,
+        )
+    finally:
+        conn.close()
+
+
 def db_get_imported_features(
     dataset_id: Optional[str] = None,
     layer_type: Optional[str] = None,

@@ -12,8 +12,8 @@
 | **M2.1** | **Deterministic Double-Buffered Cascade Engine & Service-Class Redundancy** | S2.2, S2.3, S3.1, S7.2 | **COMPLETED & LINUX-VERIFIED** (Run `50235465214`) | Approval | 3–4 dev days |
 | **M2.2** | **Spatial Polygon & Surge Exposure Coupling + Geometry Validity (`ST_IsValid` / `ST_PointOnSurface`)** | S1.1, S1.2, S5.2 | **COMPLETED & LINUX-VERIFIED** (`PostGIS 3.4.3`, Run `50235465214`) | M2.1 | 4–5 dev days |
 | **M2.3** | **Closed-Loop Recovery Uplift, Sequential Precedence Makespan & Heuristic Gap Check** | S4.2, S4.3 | **COMPLETED & LINUX-VERIFIED** (`SCIP 10.0.0`, `Cbc 2.10.12`, Run `50235465214`) | M2.1 | 3–4 dev days |
-| **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **COMPLETED & VERIFIED LOCALLY** (`57 passed` pytest incl. irregular concave hole/MultiPolygon JS parity) | M2.1, M2.3 | 2–3 dev days |
-| **M2.5** | **GIS-to-Twin Workspace Activation & Pre-Validation Historical Replay CLI** | S5.2 (imported GIS layers isolated from twin), S6.2 (empirical validation readiness) | **Partially** (replay CLI testable on synthetic JSON; empirical calibration **blocked on district data**) | M2.2, External Data | 3–4 dev days |
+| **M2.4** | **Bounded Sensitivity & Parameter Uncertainty Envelope (`±20%` Perturbation)** | S6.2 (zero uncertainty/sensitivity bounds) | **COMPLETED & VERIFIED** (`57/57` unique tests in Run `51281539311` + `SCIP`/`CBC` parity) | M2.1, M2.3 | 2–3 dev days |
+| **M2.5** | **GIS-to-Twin Workspace Activation, Agency ETL CLI & Historical Replay CLI (`T3.2`, `T3.3`, `T4.1`, `T5.2`, `T6.1`)** | S5.2, S6.2 | **COMPLETED LOCALLY (`61 passed` pytest); empirical district data external** | M2.2, External Data | 3–4 dev days |
 
 ---
 
@@ -56,9 +56,15 @@
 - **Verification Criteria (Synthetic) — EXECUTED & PASSED (Local + Parity):**
   - `pytest tests/test_digitwin.py -v` -> **57 passed** (`test_m24_uncertainty_register_and_zero_uncertainty_identity`, `test_m24_invalid_bounds_and_computational_cap_rejection`, `test_m24_monotonicity_cascade_spatial_and_seeded_reproducibility`, `test_m24_recommendation_robustness_and_python_javascript_sensitivity_parity`, `test_m24_irregular_concave_polygon_hole_and_multipolygon_parity`), plus `node --check` and byte-identical `static/` mirrors.
 
-### Milestone M2.5 — Historical Validation Replay Harness (Gated on District Data)
-- **Deliverables (`scripts/validate_historical.py`, schema JSON template):**
-  1. Build a standalone replay comparator consuming sanitized historical outage JSON (timestamped asset ground truth) vs DIGITWIN simulated trajectory and reporting asset-level state agreement, false-positive/false-negative cascades, and MTTR error—without pre-populating or guessing historical outcomes.
+### Milestone M2.5 — GIS-to-Twin Workspace Activation, Agency ETL & Historical Replay Harness
+- **Delivered Implementation (`app/core/gis_workspace.py`, `scripts/prepare_ap_gis.py`, `app/core/counterfactuals.py`, `app/core/historical_replay.py`, `scripts/validate_historical.py`, `docs/apsdma/templates/historical_event_schema.json`, `main.py`):**
+  1. `POST /api/v1/gis/datasets/{dataset_id}/simulate` (`T3.2`): Converts validated imported GeoJSON/CSV layers into isolated digital twin graphs using explicit dependency edges (or opt-in tagged proximity inference via PostGIS `ST_DWithin::geography` / Python Haversine), optional calibrated flood-depth/wind fragility survival rules when agency thresholds are supplied, and dataset provenance propagation into CSV/HTML exports.
+  2. `scripts/prepare_ap_gis.py` (`T3.3`): Agency CSV/GeoJSON preprocessing CLI with sector/geometry normalization and strict `EPSG:4326` schema validation.
+  3. `app/core/counterfactuals.py` & `POST /api/v1/optimizer/counterfactuals` (`T4.1`): Leave-one-out single-node fragility ranking plus marginal `+1 resource` / `+4h shift` solver sensitivity, mirrored in `js/app.js` / `index.html`.
+  4. `/api/health/live` & `/api/health/ready` (`T5.2`): Fail-closed Kubernetes/reverse-proxy probes returning sanitized status booleans (`200`/`503`).
+  5. `scripts/validate_historical.py` (`T6.1`/`T4.2`): Retrospective replay comparator scoring exact `(asset_id, time_hour)` state agreement, binary disruption confusion matrix (`TP`/`FP`/`TN`/`FN`, Precision, Recall, F1), false-positive/false-negative cascades, and MTTR MAE without fabricating historical accuracy claims.
+- **Verification Criteria (Synthetic) — EXECUTED & PASSED:**
+  - `pytest tests/test_digitwin.py -v` -> **`61 passed`** locally on Windows (including `test_m25_gis_workspace_simulation_provenance_and_fragility`, `test_m25_agency_etl_cli_and_historical_replay_harness`, `test_t41_counterfactual_bottleneck_and_marginal_resource_advisor`, and `test_t52_health_liveness_and_readiness_fail_closed_probes`). Empirical district calibration remains gated on external APSDMA/IMD/CWC/line-department datasets.
 
 ---
 

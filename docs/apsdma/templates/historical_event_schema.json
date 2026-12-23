@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "event_metadata": {
+    "event_name": "[SYNTHETIC BENCHMARK TEMPLATE] Pre-Data Schema Replay Format",
+    "provenance_tier": "synthetic_benchmark_template",
+    "region": "synthetic_corridor",
+    "scenario_id": "cyclone",
+    "cyclone_severity": "cat4",
+    "surge_radius_km": 12.0,
+    "initial_shock_ids": ["sub-01"],
+    "note": "Replace with sanitized APSDMA / APTRANSCO / RWS&S historical logs before claiming empirical validation."
+  },
+  "assets": [
+    {
+      "id": "sub-01",
+      "name": "[TEMPLATE] Receiving Substation",
+      "sector": "PWR",
+      "lat": 16.54,
+      "lng": 81.52,
+      "region": "synthetic_corridor",
+      "criticality": 5,
+      "backup_cap_hours": 0,
+      "repair_time_hrs": 6,
+      "repair_cost": 50
+    },
+    {
+      "id": "wtp-01",
+      "name": "[TEMPLATE] Pumping Station",
+      "sector": "WTR",
+      "lat": 16.55,
+      "lng": 81.53,
+      "region": "synthetic_corridor",
+      "criticality": 4,
+      "backup_cap_hours": 3,
+      "repair_time_hrs": 4,
+      "repair_cost": 35
+    }
+  ],
+  "edges": [
+    {
+      "from_asset_id": "sub-01",
+      "to_asset_id": "wtp-01",
+      "dependency_type": "Main Power Feeder",
+      "weight": 1.0,
+      "service_class": "PWR"
+    }
+  ],
+  "checkpoints": [
+    {
+      "time_hour": 0,
+      "observed_states": {
+        "sub-01": "disrupted",
+        "wtp-01": "at_risk"
+      }
+    },
+    {
+      "time_hour": 5,
+      "observed_states": {
+        "sub-01": "disrupted",
+        "wtp-01": "disrupted"
+      }
+    }
+  ],
+  "observed_restoration_hours": {
+    "sub-01": 6.5,
+    "wtp-01": 4.0
+  }
+}

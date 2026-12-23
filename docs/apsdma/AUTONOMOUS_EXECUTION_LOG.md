@@ -12,3 +12,28 @@ Branch: `feat/apsdma-phase2-scientific-validation`
 - **Test Results:** `57 passed, 1 warning in 18.00s` (local Windows SQLite + Node.js)
 - **Failures / Repairs:** None in Phase A.
 - **Next Task:** **Phase B** — Push `feat/apsdma-phase2-scientific-validation` and execute Ubuntu 24.04 CI (`phase2-linux-validation.yml`) for M2.4 validation.
+
+## Entry 2 — Phase B: M2.4 Complete Ubuntu 24.04 CI Validation
+- **Start Time:** `2026-12-23T13:28:40+05:30`
+- **Completed Tasks:** Committed baseline docs (`7b2ed7e`), pushed `feat/apsdma-phase2-scientific-validation` cleanly via non-force push, monitored GitHub Actions run `51281539311` through full completion, downloaded and verified artifact `17641052275`.
+- **Files Changed:** `docs/apsdma/PHASE2_LINUX_VERIFICATION.md`
+- **Commands Executed:** `git push origin feat/apsdma-phase2-scientific-validation`, `fetch_ci_run.py 51281539311`
+- **Test Results:** Ubuntu CI Run `51281539311` **PASSED** (`53 passed, 4 skipped` in container + `4 passed` Node.js parity on host `.ci-venv` = `57/57` unique tests passing; live `SCIP 10.0.0`, `Cbc 2.10.12`, `PostGIS 3.4.3`, `Redis 7`, `Nginx 1.27`, live HTTPS `401/403/422/200` M2.4 audit check, `429` at request `#121`).
+- **Failures / Repairs:** None (`0` CI failures).
+- **Commit / CI Status:** Verified Commit `7b2ed7e2ae30c08a0f0ad1da7b5498c05073e926`, Run `51281539311` `completed / success`.
+- **Next Task:** **Phase C (`M2.5`)** — Authoritative data research documentation, GIS-to-Twin Workspace Coupling (`T3.2`), Agency ETL utility (`T3.3`), and provenance export enhancements.
+
+## Entry 3 — Phase C: M2.5 Authoritative AP Data Research, GIS Workspace Activation & Agency ETL
+- **Completed Tasks:** Completed structured web survey of APSDMA, NRSC Bhuvan, IMD, INCOIS SSEWS, CWC KGBO Godavari stations, CEA Grid & Comms Standards, OGD/AP Open Data, APSAC/APRIS/APIIC, and OSM/HDX; implemented `app/core/gis_workspace.py`, `db_load_gis_workspace` (`ST_DWithin::geography` + Haversine fallback), `POST /api/v1/gis/datasets/{dataset_id}/simulate`, `scripts/prepare_ap_gis.py`, and CSV/HTML `dataset_id` provenance tracking.
+- **Files Created / Changed:** `app/core/gis_workspace.py`, `app/database.py`, `app/routers/gis.py`, `app/routers/export.py`, `scripts/prepare_ap_gis.py`, `docs/apsdma/M25_DATA_ACQUISITION_AND_CALIBRATION_REPORT.md`
+- **Verification:** `test_m25_gis_workspace_simulation_provenance_and_fragility` and `test_m25_agency_etl_cli_and_historical_replay_harness` passing cleanly.
+
+## Entry 4 — Phase D: T4.1 Counterfactual Bottleneck Advisor, T5.2 Health Probes & T6.1 Historical Replay CLI
+- **Completed Tasks:** Built `app/core/counterfactuals.py` (`POST /api/v1/optimizer/counterfactuals`) + frontend Counterfactual Bottleneck & `+1 Resource` Advisor (`js/app.js`, `index.html`, byte-identical `static/` mirrors); added `/api/health/live` & fail-closed `/api/health/ready`; built `app/core/historical_replay.py`, `scripts/validate_historical.py`, and `docs/apsdma/templates/historical_event_schema.json`.
+- **Files Created / Changed:** `app/core/counterfactuals.py`, `app/core/historical_replay.py`, `app/routers/optimizer.py`, `main.py`, `index.html`, `js/app.js`, `static/index.html`, `static/js/app.js`, `scripts/validate_historical.py`, `docs/apsdma/templates/historical_event_schema.json`, `.github/workflows/phase2-linux-validation.yml`, `scripts/verify_phase2_linux.py`
+- **Failures / Repairs:** Fixed `test_strict_mode_all_api_endpoints_enforced` probe exemptions for public `/api/health/live` & `/api/health/ready` (`tests/test_digitwin.py` -> `61 passed, 1 warning in 8.66s`).
+
+## Entry 5 — Phase E & Phase F (Pre-Push): Security Audit, Hardening & Performance Benchmarks
+- **Completed Tasks:** Audited RBAC, SQLi parameterization, XSS/CSV safety, strict secret/Redis fail-closed startup, Nginx TLS 1.2/1.3 & Docker internal network isolation; remediated exception class sanitization on unauthenticated `/api/health/ready` and `dataset_id` jurisdiction scope check on CSV/HTML exports; executed scaling + concurrency benchmarks (`scripts/benchmark_load.py`: `22` nodes `22.21ms`/`71.18ms`, `500` nodes `773.52ms`/`5831.91ms`, `36/36` HTTP `200` `p50=203.21ms`, `p95=416.64ms`; M2.4 OAT `19` runs `2340.68ms`, Ens `44` runs `6098.69ms`; T4.1 `1828.99ms`, peak memory `1.36 MB`).
+- **Files Created / Changed:** `docs/apsdma/SECURITY_AUDIT_REPORT.md`, `docs/apsdma/PHASE2_IMPLEMENTATION_ROADMAP.md`, `docs/apsdma/PHASE2_SCIENTIFIC_AUDIT.md`, `app/routers/export.py`, `main.py`
+- **Next Task:** Commit Phases B-E cleanly, push `feat/apsdma-phase2-scientific-validation`, and verify Ubuntu 24.04 CI (`phase2-linux-validation.yml`).

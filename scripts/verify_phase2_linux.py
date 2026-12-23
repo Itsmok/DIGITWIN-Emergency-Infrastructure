@@ -266,11 +266,23 @@ def verify_postgis_phase2(require_postgis: bool) -> dict:
         ).fetchone()
         assert pt_row["valid"] is True and pt_row["pos_inside"] is True
 
+        # Verify M2.5 PostGIS ST_DWithin proximity helper SQL contract on live PostGIS database
+        from app.core.gis_workspace import _infer_proximity_edges_postgis
+
+        mock_nodes = [
+            {"id": a["id"], "sector": a["sector"], "lat": a["lat"], "lng": a["lng"]}
+            for a in all_bhm[:4]
+        ]
+        # Verify query compiles & executes cleanly against live PostGIS schema even if 0 rows match non-existent dataset ID
+        prox_empty = _infer_proximity_edges_postgis(uconn, ["__nonexistent_ds__"], mock_nodes, 5.0)
+        assert prox_empty == []
+
         return {
             "postgis_lib_version": ver_row["pgis_ver"],
             "bhimavaram_flood_polygon_hits": sorted(k for k, v in pg_poly_hits.items() if v),
             "max_cyclone_geodesic_vs_haversine_delta_m": round(max_delta_m, 3),
             "st_point_on_surface_concave_inside": True,
+            "st_dwithin_workspace_query_verified": True,
         }
     finally:
         raw.close()

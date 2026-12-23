@@ -773,6 +773,52 @@
           <!-- Dynamically populated via renderStrategyComparisonTable() -->
         </div>
 
+        <!-- T4.1 EXPLAINABLE COUNTERFACTUAL BOTTLENECK & RESOURCE ADVISOR -->
+        <div id="counterfactualAdvisorPanel" class="p-4 rounded-xl bg-slate-950 border border-emerald-500/30 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2">
+            <div>
+              <div class="text-[10px] font-mono text-emerald-400 uppercase font-bold">Explainable Mathematical Attribution (Zero Black-Box ML)</div>
+              <h4 class="text-xs font-bold uppercase text-white font-mono">Counterfactual Node Fragility & +1 Resource Bottleneck Advisor</h4>
+            </div>
+            <button id="btnRunCounterfactuals" onclick="runCounterfactualAdvisorUI()" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shrink-0">
+              Analyze Bottlenecks
+            </button>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-[11px]">
+            <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-3 overflow-x-auto">
+              <div class="font-mono font-bold text-slate-300 uppercase mb-2">Top Leave-One-Out Fragility Nodes</div>
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-800 text-slate-400 font-mono">
+                    <th class="py-1 pr-2">#</th>
+                    <th class="py-1 px-2">Asset</th>
+                    <th class="py-1 px-2">Single-Node Uplift</th>
+                    <th class="py-1 pl-2">Downstream Unlocked</th>
+                  </tr>
+                </thead>
+                <tbody id="cfNodeBottlenecksBody" class="divide-y divide-slate-800/70 text-slate-300">
+                  <tr><td colspan="4" class="py-3 text-center text-slate-500 italic">Click "Analyze Bottlenecks" to evaluate single-node recovery leverage.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-3 overflow-x-auto">
+              <div class="font-mono font-bold text-slate-300 uppercase mb-2">+1 Marginal Resource / Shift Unlocks</div>
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-800 text-slate-400 font-mono">
+                    <th class="py-1 pr-2">Resource Increment</th>
+                    <th class="py-1 px-2">Marginal Gain</th>
+                    <th class="py-1 pl-2">Unlocked Assets</th>
+                  </tr>
+                </thead>
+                <tbody id="cfResourceBottlenecksBody" class="divide-y divide-slate-800/70 text-slate-300">
+                  <tr><td colspan="3" class="py-3 text-center text-slate-500 italic">Evaluates exact solver re-runs under +1 crew/equipment/shift increments.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
       </div>
 
       <!-- VIEW 5: IMPACT ANALYTICS & CHARTS -->

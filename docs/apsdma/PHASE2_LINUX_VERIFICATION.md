@@ -70,8 +70,17 @@
 
 ---
 
-## 6. M2.4 Linux Validation Preparation Status (Local Pre-Push Readiness)
+## 6. M2.4 Linux Validation Results (GitHub Actions Run `51281539311`)
 
-- **M2.4 Implementation & Hardening Status:** Verified locally across **`57` passing tests** (`test_digitwin.py`), including exact Python vs JavaScript `ST_PointOnSurface` flood polygon scaling parity across irregular concave polygons with holes and disconnected MultiPolygons (`test_m24_irregular_concave_polygon_hole_and_multipolygon_parity`), `verify_sensitivity_m24()` in `scripts/verify_phase2_linux.py` (`SCIP` + `CBC` sensitivity envelope parity, zero-uncertainty identity, seeded batch determinism, infeasible constrained fleet check), and live Nginx HTTPS M2.4 RBAC/422/audit probes added to `.github/workflows/phase2-linux-validation.yml`.
-- **Linux CI Execution Status for M2.4:** **PENDING EXPLICIT PUSH APPROVAL** — Run `50235465214` validated `eb7b6ab` (`M2.1–M2.3`); `M2.4` (`86bd466`, `2ada73f`, and polygon scaling parity) has **not** yet been pushed or executed on `ubuntu-24.04`.
-- **Production Controls Preserved:** Live Compose stack remains at `DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_RATE_LIMIT_RPM=120`, `DIGITWIN_REQUIRE_REDIS=true`, and `DIGITWIN_REQUIRE_ORTOOLS=1` (only the ephemeral single-IP in-container `pytest` CLI sets `DIGITWIN_RATE_LIMIT_RPM=2000` so the 57-test suite does not self-throttle in `<3s`, while `verify_live_stack.py` still enforces real HTTP `429` at request `#121`).
+- **Workflow Run:** **`51281539311`** — **PASSED** ([Run URL](https://github.com/Itsmok/DIGITWIN-Emergency-Infrastructure/actions/runs/51281539311), Artifact ID `17641052275`: `phase2-linux-validation-logs`)
+- **Verified Commit SHA:** `7b2ed7e2ae30c08a0f0ad1da7b5498c05073e926` (`7b2ed7e`, includes M2.4 `86bd466`, `2ada73f`, `1d8b6a3`)
+- **Environment Observed:** `Ubuntu 24.04` (`Linux 7.0.0-1018-aws x86_64`), `Docker 28.0.4`, `Compose v2.38.2`, `Node.js v22.23.5`, `Python 3.11.18`, `ortools 9.15.6755`, **`SCIP 10.0.0 [LP solver: SoPlex 8.0.0]`**, **`Cbc 2.10.12`**, **`PostGIS 3.4.3`**, `Redis 7`, `Nginx 1.27`.
+- **Live M2.4 Solver & PostGIS Verifier (`verify_sensitivity_m24()`):**
+  - `SCIP 10.0.0` & `Cbc 2.10.12` both enforced `require_mip=True` (`strict_no_silent_fallback_verified = true`), matching zero-uncertainty baseline identity (`span = 0.0`) and producing **identical** sensitivity envelopes on Bhimavaram Cyclone `cat4 12km T+6h` (`min=38.8% / base=47.4% / max=55.3%`, `makespan 4h–6h`, `#1 cyclone_surge_radius = 8.6 pts`, `#2 edge_weight = 1.6 pts`, `#3 asset_criticality = 0.9 pts`, `scip_cbc_envelope_parity = true`).
+  - Seeded flood ensemble (`T+4h`, `ensemble_samples=6, seed=42`, `25` scenarios) reproduced identically in `502.13 ms` (`min=56.8% / base=57.9% / max=66.8%`). Tight constrained resources triggered `tight_resources_infeasible_count = 1`.
+- **Combined Linux Test Counts:**
+  - **In-Container Full Suite (`DIGITWIN_REQUIRE_ORTOOLS=1`, `DIGITWIN_REQUIRE_POSTGIS=1`):** **`53 passed, 4 skipped, 1 warning in 3.79s`** (`4` Node.js parity tests skipped inside `python:3.11-slim`).
+  - **Host Ubuntu `.ci-venv` + Node.js Parity Suite (`-k "parity"`):** **`4 passed, 53 deselected in 4.33s`** (`m21`, `m23`, `m24` robustness + `m24` irregular concave hole & MultiPolygon parity) → **`57/57` unique tests passed in Ubuntu CI with zero failures**.
+- **Live Nginx HTTPS RBAC & Audit Check (`phase2_m24_live_https.txt`):** Anonymous `POST /api/v1/simulation/sensitivity` rejected `401`; operator `GET /uncertainty-register` returned `200` (`12` parameters); cross-district `palakollu` sweep rejected `403`; invalid bound rejected `422`; valid Bhimavaram `23`-run sweep returned `200` and persisted `SENSITIVITY_ANALYSIS` to `/api/v1/audit/logs`; `verify_live_stack.py --rpm-limit 120` passed live HTTP `429` at request `#121`.
+- **Production Controls Preserved:** Live Compose `.env` remains `DIGITWIN_AUTH_MODE=strict`, `DIGITWIN_RATE_LIMIT_RPM=120`, `DIGITWIN_REQUIRE_REDIS=true`, `DIGITWIN_REQUIRE_ORTOOLS=1`.
+- **Verdict:** **M2.1, M2.2, M2.3, and M2.4 are completely Linux-verified (`57/57` unique tests passed in Run `51281539311`)**.

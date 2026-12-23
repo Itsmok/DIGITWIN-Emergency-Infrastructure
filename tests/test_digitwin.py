@@ -672,7 +672,13 @@ def test_strict_mode_all_api_endpoints_enforced():
     from app.config import settings
     from main import app
 
-    exempt = {"/api/health", "/api/v1/auth/login", "/api/v1/auth/demo-token"}
+    exempt = {
+        "/api/health",
+        "/api/health/live",
+        "/api/health/ready",
+        "/api/v1/auth/login",
+        "/api/v1/auth/demo-token",
+    }
     old_mode = settings.AUTH_MODE
     try:
         settings.AUTH_MODE = "strict"
@@ -685,7 +691,7 @@ def test_strict_mode_all_api_endpoints_enforced():
             for method in ops.keys():
                 if method.lower() not in ("get", "post", "put", "delete", "patch"):
                     continue
-                test_path = raw_path.replace("{asset_id}", "pwr-4")
+                test_path = raw_path.replace("{asset_id}", "pwr-4").replace("{dataset_id}", "ds-missing")
                 resp = client.request(method.upper(), test_path, json={})
                 assert resp.status_code == 401, (
                     f"Endpoint {method.upper()} {test_path} returned {resp.status_code} instead of 401 in strict mode"
@@ -2168,6 +2174,268 @@ console.log(JSON.stringify(sandbox.__polyCheck(JSON.parse(process.argv[2]))));
         assert js_res["sens"]["envelope"]["min_resilience_pct"] == py_sens["envelope"]["min_resilience_pct"], label
         assert js_res["sens"]["envelope"]["baseline_resilience_pct"] == py_sens["envelope"]["baseline_resilience_pct"], label
         assert js_res["sens"]["envelope"]["max_resilience_pct"] == py_sens["envelope"]["max_resilience_pct"], label
+
+
+def test_m25_gis_workspace_simulation_provenance_and_fragility():
+    """M2.5 (T3.2): Imported GIS datasets activate as runnable twins with provenance, fragility checks, and RBAC."""
+    from fastapi.testclient import TestClient
+    from app.core.security import create_access_token
+    from main import app
+
+    client = TestClient(app)
+    adm_tok = create_access_token("m25_admin", "apsdma_admin", district_scope="all")
+    kr_tok = create_access_token("m25_kr", "district_operator", district_scope="Krishna")
+    gnt_tok = create_access_token("m25_gnt", "district_operator", district_scope="Guntur")
+
+    infra_payload = {
+        "dataset_name": "[SYN] Krishna Substation-Water-Med Pilot Extract",
+        "source_department": "APTRANSCO_PILOT_SYNTHETIC",
+        "dataset_version": "2.0",
+        "layer_type": "power_infrastructure",
+        "crs": "EPSG:4326",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": "kr-pwr-1",
+                    "properties": {
+                        "name": "[SYN] Vijayawada Low-Plinth Sub",
+                        "sector": "PWR",
+                        "district": "Krishna",
+                        "mandal": "Vijayawada",
+                        "criticality": 5,
+                        "backup_minutes": 120,
+                        "plinth_elevation_m": 0.5,
+                        "flood_failure_depth_m": 1.0,
+                    },
+                    "geometry": {"type": "Point", "coordinates": [80.640, 16.510]},
+                },
+                {
+                    "type": "Feature",
+                    "id": "kr-pwr-elev",
+                    "properties": {
+                        "name": "[SYN] Elevated Flood-Safe Sub",
+                        "sector": "PWR",
+                        "district": "Krishna",
+                        "mandal": "Vijayawada",
+                        "criticality": 4,
+                        "plinth_elevation_m": 3.0,
+                        "flood_failure_depth_m": 1.0,
+                    },
+                    "geometry": {"type": "Point", "coordinates": [80.642, 16.512]},
+                },
+                {
+                    "type": "Feature",
+                    "id": "kr-wtr-1",
+                    "properties": {
+                        "name": "[SYN] Krishna Headworks",
+                        "sector": "WTR",
+                        "district": "Krishna",
+                        "mandal": "Vijayawada",
+                        "criticality": 4,
+                        "backup_cap_hours": 2,
+                        "depends_on": [{"from_asset_id": "kr-pwr-1", "dependency_type": "Main 33kV Feed", "weight": 1.0}],
+                    },
+                    "geometry": {"type": "Point", "coordinates": [80.645, 16.515]},
+                },
+                {
+                    "type": "Feature",
+                    "id": "kr-med-1",
+                    "properties": {
+                        "name": "[SYN] Krishna General Hospital",
+                        "sector": "MED",
+                        "district": "Krishna",
+                        "mandal": "Vijayawada",
+                        "criticality": 5,
+                        "backup_cap_hours": 4,
+                    },
+                    "geometry": {"type": "Point", "coordinates": [80.646, 16.516]},
+                },
+            ],
+        },
+    }
+    hazard_payload = {
+        "dataset_name": "[SYN] Krishna River Flood Depth Polygon",
+        "source_department": "CWC_SYNTHETIC_SAMPLE",
+        "dataset_version": "1.0",
+        "layer_type": "flood_inundation_zone",
+        "crs": "EPSG:4326",
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": "kr-fz-1",
+                    "properties": {"name": "Flood 2.0m Zone", "sector": "HAZARD", "district": "Krishna", "depth_m": 2.0},
+                    "geometry": {"type": "Polygon", "coordinates": [[[80.635, 16.505], [80.650, 16.505], [80.650, 16.520], [80.635, 16.520], [80.635, 16.505]]]},
+                }
+            ],
+        },
+    }
+
+    r1 = client.post("/api/v1/gis/import/geojson", json=infra_payload, headers={"Authorization": f"Bearer {adm_tok}"})
+    r2 = client.post("/api/v1/gis/import/geojson", json=hazard_payload, headers={"Authorization": f"Bearer {adm_tok}"})
+    assert r1.status_code == 201 and r2.status_code == 201
+    ds_id = r1.json()["dataset"]["id"]
+    hz_id = r2.json()["dataset"]["id"]
+
+    # Guntur operator denied 403 on Krishna GIS workspace; Krishna operator allowed 200
+    assert client.post(
+        f"/api/v1/gis/datasets/{ds_id}/simulate",
+        json={"hazard_dataset_id": hz_id, "scenario_id": "flood", "time_hour": 0},
+        headers={"Authorization": f"Bearer {gnt_tok}"},
+    ).status_code == 403
+
+    sim_res = client.post(
+        f"/api/v1/gis/datasets/{ds_id}/simulate",
+        json={"hazard_dataset_id": hz_id, "scenario_id": "flood", "time_hour": 3, "auto_infer_proximity_edges": True},
+        headers={"Authorization": f"Bearer {kr_tok}"},
+    )
+    assert sim_res.status_code == 200
+    body = sim_res.json()
+    # Physical depth check: kr-pwr-1 fails (2.0 - 0.5 = 1.5 >= 1.0), kr-pwr-elev survives (2.0 - 3.0 = -1.0 < 1.0)
+    assert "kr-pwr-1" in body["physical_fragility_evaluation"]["calibrated_shock_ids"]
+    assert "kr-pwr-elev" in body["physical_fragility_evaluation"]["calibrated_surviving_ids"]
+    assert body["explicit_edge_count"] == 1
+    assert body["proximity_edge_count"] >= 1
+    by_id = {a["id"]: a for a in body["assets"]}
+    assert by_id["kr-pwr-1"]["status"] == "disrupted"
+    assert by_id["kr-pwr-elev"]["status"] == "operational"
+    # At T+3h (> backup 2h), kr-wtr-1 exhausted reserves via explicit dependency kr-pwr-1
+    assert by_id["kr-wtr-1"]["status"] == "disrupted"
+
+    # CSV export stamps explicit GIS provenance when dataset_id is passed
+    r_csv = client.get(f"/api/v1/export/report/csv?scenario_id=flood&region=bhimavaram&dataset_id={ds_id}")
+    assert r_csv.status_code == 200 and ds_id in r_csv.text
+
+
+def test_m25_agency_etl_cli_and_historical_replay_harness(tmp_path):
+    """M2.5 / T3.3 & T6.1: Tests CSV->GeoJSON ETL conversion and historical outage replay CLI."""
+    import json
+    import subprocess
+    from app.core.historical_replay import evaluate_historical_replay
+
+    csv_file = tmp_path / "ap_sample.csv"
+    csv_file.write_text(
+        "feature_id,name,sector,lat,lng,district,mandal,criticality,backup_minutes,repair_time_minutes\n"
+        "etl-1,[SYN] Feeder A,PWR,16.544,81.521,West Godavari,Bhimavaram,5,180,300\n"
+        "etl-2,[SYN] Pump B,WTR,16.546,81.523,West Godavari,Bhimavaram,4,120,240\n",
+        encoding="utf-8",
+    )
+    out_file = tmp_path / "validated.json"
+    etl_cmd = [
+        sys.executable,
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts", "prepare_ap_gis.py"),
+        "--input", str(csv_file),
+        "--output", str(out_file),
+        "--dataset-name", "Test ETL",
+        "--source-department", "RWS_SYNTHETIC",
+        "--layer-type", "power_infrastructure",
+    ]
+    res = subprocess.run(etl_cmd, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    parsed = json.loads(out_file.read_text(encoding="utf-8"))
+    f0 = parsed["geojson"]["features"][0]
+    assert f0["properties"]["backup_cap_hours"] == 3.0
+    assert f0["properties"]["repair_time_hrs"] == 5
+
+    # Historical replay template CLI test
+    tpl_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "docs", "apsdma", "templates", "historical_event_schema.json")
+    hist_out = tmp_path / "replay_report.json"
+    hist_res = subprocess.run(
+        [sys.executable, os.path.join(os.path.dirname(os.path.dirname(__file__)), "scripts", "validate_historical.py"), "--input", tpl_path, "--output", str(hist_out)],
+        capture_output=True, text=True,
+    )
+    assert hist_res.returncode == 0, hist_res.stderr
+    rep = json.loads(hist_out.read_text(encoding="utf-8"))
+    assert rep["exact_state_agreement_pct"] == 100.0
+    assert rep["mttr_mae_hours"] == 0.25
+
+    # Verify mismatch triggers false_positive / false_negative cascade diagnostics cleanly
+    tpl_data = json.loads(open(tpl_path, encoding="utf-8").read())
+    tpl_data["checkpoints"][0]["observed_states"]["wtp-01"] = "operational"
+    rep_err = evaluate_historical_replay(tpl_data)
+    assert len(rep_err["false_positive_cascades"]) == 1
+    assert rep_err["disruption_precision"] < 1.0
+
+
+def test_t41_counterfactual_bottleneck_and_marginal_resource_advisor():
+    """T4.1: Verifies deterministic node fragility ranking, +1 marginal resource unlocks, RBAC, and JS parity."""
+    import json
+    import shutil
+    import subprocess
+    from fastapi.testclient import TestClient
+    from app.core.counterfactuals import compute_counterfactual_bottlenecks
+    from app.core.security import create_access_token
+    from main import app
+
+    client = TestClient(app)
+    res_cf = client.post("/api/v1/optimizer/counterfactuals?scenario_id=flood&region=bhimavaram&teams=2&heavy=1&max_shift_hours=12")
+    assert res_cf.status_code == 200
+    body = res_cf.json()
+    assert len(body["top_node_bottlenecks"]) >= 1
+    assert len(body["marginal_resource_counterfactuals"]) == 7
+    assert "Zero ML/AI" in body["methodology_note"]
+
+    # Cross-district RBAC denied on counterfactuals endpoint
+    bhm_tok = create_access_token("cf_op", "district_operator", district_scope="bhimavaram")
+    assert client.post(
+        "/api/v1/optimizer/counterfactuals?scenario_id=flood&region=palakollu",
+        headers={"Authorization": f"Bearer {bhm_tok}"},
+    ).status_code == 403
+
+    # Direct check against independent simulation for top node bottleneck
+    bhm_a = [a for a in SEED_ASSETS if a["region"] == "bhimavaram"]
+    bhm_ids = {a["id"] for a in bhm_a}
+    bhm_e = [e for e in SEED_EDGES if e["from_asset_id"] in bhm_ids and e["to_asset_id"] in bhm_ids]
+    cf = compute_counterfactual_bottlenecks(bhm_a, bhm_e, ["pwr-1", "wtr-1", "wtr-5"], time_hour=0)
+    top = cf["top_node_bottlenecks"][0]
+    indep = CascadeSimulationEngine(bhm_a, bhm_e).run_simulation(["pwr-1", "wtr-1", "wtr-5"], time_hour=0, repaired_ids=[top["asset_id"]])
+    assert top["counterfactual_resilience_pct"] == indep["resilience_score"]
+
+    node_bin = shutil.which("node") or (
+        r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe"
+        if os.path.exists(r"C:\Users\MOKSHAGNA\AppData\Local\Programs\nodejs\node.exe")
+        else None
+    )
+    if node_bin:
+        js_runner = r"""
+const fs = require('fs'); const vm = require('vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const sandbox = { window: { location: { hostname: 'localhost', origin: 'http://localhost:8000', protocol: 'http:' } }, document: { getElementById: () => null, addEventListener: () => {}, querySelectorAll: () => [] }, console, setTimeout, clearTimeout, localStorage: { getItem: () => null, setItem: () => {} }, sessionStorage: { getItem: () => null, setItem: () => {} }, navigator: { onLine: true } };
+vm.createContext(sandbox);
+vm.runInContext(src + '\nthis.__cf = function() { state.activeScenario="flood"; state.activeRegion="bhimavaram"; state.simTime=0; state.manualFaultIds=new Set(); state.repairedIds=new Set(); const snap=evaluateScenarioSnapshot(0); state.assets=snap.assets; state.edges=snap.edges; return computeLocalCounterfactualsJS(); };', sandbox);
+console.log(JSON.stringify(sandbox.__cf()));
+"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        js_cf = json.loads(subprocess.check_output([node_bin, "-e", js_runner, os.path.join(root, "js", "app.js")], text=True))
+        assert js_cf["top_node_bottlenecks"][0]["asset_id"] == top["asset_id"]
+        assert js_cf["top_node_bottlenecks"][0]["single_node_resilience_uplift_pct"] == top["single_node_resilience_uplift_pct"]
+
+
+def test_t52_health_liveness_and_readiness_fail_closed_probes():
+    """T5.2: Verifies /api/health/live and fail-closed 503 on /api/health/ready when dependency fails."""
+    from fastapi.testclient import TestClient
+    from main import app
+    import main as main_mod
+
+    client = TestClient(app)
+    r_live = client.get("/api/health/live")
+    assert r_live.status_code == 200 and r_live.json()["status"] == "alive"
+
+    r_ready = client.get("/api/health/ready")
+    assert r_ready.status_code == 200 and r_ready.json()["status"] == "ready"
+
+    old_fn = main_mod.db_get_health_diagnostics
+    def _broken_db():
+        raise RuntimeError("Simulated DB outage")
+    main_mod.db_get_health_diagnostics = _broken_db
+    try:
+        r_down = client.get("/api/health/ready")
+        assert r_down.status_code == 503 and r_down.json()["status"] == "not_ready"
+    finally:
+        main_mod.db_get_health_diagnostics = old_fn
 
 
 

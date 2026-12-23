@@ -14,6 +14,8 @@ from app.core.gis_ingestion import (
     csv_to_geojson_collection,
     validate_geojson_payload,
 )
+from app.core.gis_workspace import evaluate_physical_fragility_if_supplied
+from app.core.graph_engine import CascadeSimulationEngine
 from app.core.security import (
     enforce_scope_access,
     get_client_ip,
@@ -23,8 +25,11 @@ from app.core.security import (
     resolve_principal,
 )
 from app.database import (
+    db_evaluate_spatial_hazard,
+    db_get_gis_dataset,
     db_get_imported_features,
     db_list_gis_datasets,
+    db_load_gis_workspace,
     db_save_gis_dataset,
     db_write_audit_log,
 )
@@ -277,3 +282,122 @@ def get_sample_csv_template(principal: dict = Depends(resolve_principal)):
         "tpl-med-001,[TEMPLATE] Cyclone Relief Medical Post,MED,16.5290,81.7320,West Godavari,Palakollu,4,150 Beds\n"
     )
     return Response(content=csv_body, media_type="text/csv")
+
+
+class WorkspaceSimulationRequest(BaseModel):
+    hazard_dataset_id: Optional[str] = Field(default=None, description="Optional separate imported hazard polygon dataset ID")
+    scenario_id: str = Field(default="flood", description="Scenario mode: flood or cyclone")
+    time_hour: int = Field(default=0, ge=0, le=24)
+    cyclone_severity: str = Field(default="cat4")
+    surge_radius_km: float = Field(default=12.0, ge=0.5, le=100.0)
+    hazard_wind_kmph: Optional[float] = Field(default=None, ge=0.0, le=350.0)
+    auto_infer_proximity_edges: bool = Field(default=False, description="Opt-in proximity edge inference (explicitly tagged heuristic)")
+    link_radius_km: float = Field(default=5.0, ge=0.1, le=50.0)
+    exposure_only: bool = False
+
+
+@router.post("/datasets/{dataset_id}/simulate")
+def simulate_imported_gis_workspace(
+    dataset_id: str,
+    req: WorkspaceSimulationRequest,
+    request: Request,
+    principal: dict = Depends(resolve_principal),
+):
+    """Activates imported GIS dataset(s) as an isolated digital twin simulation workspace (M2.5 / T3.2)."""
+    ds = db_get_gis_dataset(dataset_id)
+    if not ds:
+        raise HTTPException(status_code=404, detail=f"GIS dataset '{dataset_id}' not found")
+
+    ds_ids = [dataset_id]
+    if req.hazard_dataset_id and req.hazard_dataset_id != dataset_id:
+        hds = db_get_gis_dataset(req.hazard_dataset_id)
+        if not hds:
+            raise HTTPException(status_code=404, detail=f"Hazard GIS dataset '{req.hazard_dataset_id}' not found")
+        ds_ids.append(req.hazard_dataset_id)
+
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is not None:
+        for check_ds_id in ds_ids:
+            check_ds = db_get_gis_dataset(check_ds_id)
+            dists = (check_ds or {}).get("provenance", {}).get("districts") or []
+            if not dists or any(normalize_scope_token(d) not in allowed for d in dists):
+                enforce_scope_access(
+                    principal,
+                    target_district=(dists[0] if dists else "unspecified"),
+                    request=request,
+                    resource_id=check_ds_id,
+                )
+
+    ws = db_load_gis_workspace(
+        dataset_ids=ds_ids,
+        auto_infer_proximity_edges=req.auto_infer_proximity_edges,
+        link_radius_km=req.link_radius_km,
+    )
+    if not ws["assets"]:
+        raise HTTPException(
+            status_code=422,
+            detail="Selected GIS dataset contains zero infrastructure nodes in sectors PWR/WTR/MED/TEL/TRN.",
+        )
+
+    region_tok = ws["assets"][0].get("region", "pilot_gis")
+    try:
+        hazard_exp = db_evaluate_spatial_hazard(
+            scenario_id=req.scenario_id,
+            assets=ws["assets"],
+            region=region_tok,
+            cyclone_severity=req.cyclone_severity,
+            surge_radius_km=req.surge_radius_km,
+            hazard_geojson=ws["hazard_geojson"],
+            exposure_only=req.exposure_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    shocks = list(hazard_exp["shock_ids"])
+    fragility = evaluate_physical_fragility_if_supplied(
+        ws["assets"],
+        ws["hazard_features"],
+        hazard_exp.get("exposed_asset_ids") or [],
+        hazard_wind_kmph=req.hazard_wind_kmph,
+    )
+    if not req.exposure_only and fragility["calibrated_surviving_ids"]:
+        shocks = [s for s in shocks if s not in set(fragility["calibrated_surviving_ids"])]
+
+    engine = CascadeSimulationEngine(ws["assets"], ws["edges"])
+    sim_out = engine.run_simulation(
+        initial_disrupted_ids=shocks,
+        time_hour=req.time_hour,
+        hazard_exposure=hazard_exp,
+    )
+
+    db_write_audit_log(
+        actor_username=principal["username"],
+        actor_role=principal["role"],
+        action="GIS_WORKSPACE_SIMULATE",
+        resource_type="gis_dataset",
+        resource_id=dataset_id,
+        outcome="SUCCESS",
+        client_ip=get_client_ip(request),
+        details=f"assets={len(ws['assets'])} explicit_edges={ws['explicit_edge_count']} prox_edges={ws['proximity_edge_count']} res={sim_out['resilience_score']}%",
+    )
+
+    return {
+        "dataset_id": dataset_id,
+        "region": region_tok,
+        "scenario_id": req.scenario_id,
+        "sim_time_hour": req.time_hour,
+        "resilience_score": sim_out["resilience_score"],
+        "operational_count": sim_out["operational_count"],
+        "at_risk_count": sim_out["at_risk_count"],
+        "disrupted_count": sim_out["disrupted_count"],
+        "assessment_mode": hazard_exp.get("assessment_mode"),
+        "spatial_backend": hazard_exp.get("spatial_backend"),
+        "exposed_asset_ids": hazard_exp.get("exposed_asset_ids") or [],
+        "physical_fragility_evaluation": fragility,
+        "explicit_edge_count": ws["explicit_edge_count"],
+        "proximity_edge_count": ws["proximity_edge_count"],
+        "workspace_provenance": ws["provenance_records"],
+        "calibration_gaps": ws["calibration_gaps"],
+        "assets": sim_out["assets"],
+        "edges": ws["edges"],
+    }

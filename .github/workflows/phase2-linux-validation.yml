@@ -157,7 +157,7 @@ jobs:
           DIGITWIN_AUTH_MODE=demo \
           REDIS_URL= \
           DIGITWIN_REQUIRE_REDIS=false \
-          .ci-venv/bin/pytest tests/test_digitwin.py -k "parity" -v | tee ci-artifacts/phase2_js_parity_linux.txt
+          .ci-venv/bin/pytest tests/test_digitwin.py -k "parity or counterfactual" -v | tee ci-artifacts/phase2_js_parity_linux.txt
           rm -rf .ci-venv /tmp/p2_host_pytest.db
 
       - name: Verify JavaScript syntax, M2.4 live HTTPS API + RBAC, & live Phase 1B multi-worker / PostGIS / Nginx smoke check
@@ -206,11 +206,19 @@ jobs:
           st_200, sens = call("/api/v1/simulation/sensitivity", method="POST", body={"scenario_id": "cyclone", "region": "bhimavaram", "time_hour": 6, "lower_pct": -20.0, "upper_pct": 20.0, "ensemble_samples": 4, "random_seed": 42}, token=op_tok)
           assert st_200 == 200 and sens["total_scenarios_evaluated"] == 23, (st_200, sens.get("total_scenarios_evaluated"))
 
-          # 4. Audit log verification via admin token
+          # 4. Audit log verification via admin token + health live/ready + T4.1 counterfactual probes
+          st_live, live_body = call("/api/health/live")
+          st_rdy, rdy_body = call("/api/health/ready")
+          assert st_live == 200 and live_body.get("status") == "alive", (st_live, live_body)
+          assert st_rdy == 200 and rdy_body.get("status") == "ready" and rdy_body.get("redis_ready") is True, (st_rdy, rdy_body)
+
+          st_cf, cf_body = call("/api/v1/optimizer/counterfactuals?scenario_id=flood&region=bhimavaram&teams=2&heavy=1&max_shift_hours=12", method="POST", token=op_tok)
+          assert st_cf == 200 and len(cf_body.get("top_node_bottlenecks", [])) >= 1 and len(cf_body.get("marginal_resource_counterfactuals", [])) == 7, (st_cf, cf_body)
+
           st_aud, aud_body = call("/api/v1/audit/logs?limit=20", token=adm_tok)
           rows = aud_body if isinstance(aud_body, list) else aud_body.get("logs", [])
           assert st_aud == 200 and any(row.get("action") == "SENSITIVITY_ANALYSIS" for row in rows), (st_aud, aud_body)
-          print("Live Nginx HTTPS M2.4 strict auth, 403 isolation, 422 bounds, 23-run seeded SCIP/CBC sweep & audit PASSED")
+          print("Live Nginx HTTPS M2.4+M2.5+T4.1+T5.2 strict auth, 403 isolation, 422 bounds, 23-run SCIP/CBC sweep & audit PASSED")
           PY
           python3 scripts/verify_live_stack.py --phase main --rpm-limit 120 | tee ci-artifacts/phase2_live_stack_check.txt
 

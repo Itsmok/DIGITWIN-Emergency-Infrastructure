@@ -2207,6 +2207,119 @@ window.switchStrategy = function(stratId) {
   fetchOptimizationPlan();
 };
 
+function computeLocalCounterfactualsJS() {
+  const regAssets = state.activeRegion === 'all' ? state.assets : state.assets.filter(a => a.region === state.activeRegion);
+  const baseRes = computeNetworkResiliencePctJS(regAssets);
+  const baseCaps = {};
+  regAssets.forEach(a => { baseCaps[a.id] = a.operational_capacity ?? 100.0; });
+  const cands = regAssets.filter(a => a.status === 'disrupted' || a.status === 'at_risk' || a.status === 'degraded');
+
+  const nodeAttribs = [...cands].sort((x, y) => (x.id < y.id ? -1 : 1)).map(c => {
+    const afterSnap = evaluateScenarioSnapshot(state.simTime, { extraRepairedIds: [c.id] });
+    const afterReg = state.activeRegion === 'all' ? afterSnap.assets : afterSnap.assets.filter(a => a.region === state.activeRegion);
+    const cfRes = computeNetworkResiliencePctJS(afterReg);
+    const unlocked = afterReg
+      .filter(a => a.id !== c.id && (a.operational_capacity ?? 0) > (baseCaps[a.id] ?? 0) + 0.05)
+      .map(a => a.id)
+      .sort();
+    return {
+      asset_id: c.id,
+      asset_name: c.name,
+      sector: c.sector,
+      single_node_resilience_uplift_pct: roundHalfEven1(cfRes - baseRes),
+      unlocked_downstream_count: unlocked.length,
+      unlocked_downstream_ids: unlocked.slice(0, 10)
+    };
+  }).sort((a, b) => (b.single_node_resilience_uplift_pct - a.single_node_resilience_uplift_pct) || (b.unlocked_downstream_count - a.unlocked_downstream_count) || (a.asset_id < b.asset_id ? -1 : 1));
+  nodeAttribs.forEach((n, idx) => { n.fragility_rank = idx + 1; });
+
+  const baseOpt = scoreAndAllocateLocalStrategy(cands, state.resources, state.activeStrategy);
+  const basePost = baseOpt.uplift.post_repair_resilience_pct;
+  const baseSel = new Set(baseOpt.actions.filter(a => a.is_feasible).map(a => a.asset_id));
+
+  const increments = [
+    ['teams', 1, '+1 teams'], ['techs', 1, '+1 techs'], ['vehicles', 1, '+1 vehicles'],
+    ['heavy', 1, '+1 heavy'], ['pumps', 1, '+1 pumps'], ['generators', 1, '+1 generators'],
+    ['max_shift_hours', 4, '+4h shift window']
+  ];
+  const resCfs = increments.map(([key, delta, label]) => {
+    const testRes = { ...state.resources, [key]: (state.resources[key] || 0) + delta };
+    const cfOpt = scoreAndAllocateLocalStrategy(cands, testRes, state.activeStrategy);
+    const cfSel = cfOpt.actions.filter(a => a.is_feasible).map(a => a.asset_id);
+    const unlockedIds = cfSel.filter(id => !baseSel.has(id)).sort();
+    return {
+      resource_key: key,
+      label,
+      base_limit: state.resources[key] || 0,
+      counterfactual_limit: testRes[key],
+      marginal_net_resilience_gain_pct: roundHalfEven1(cfOpt.uplift.post_repair_resilience_pct - basePost),
+      newly_unlocked_asset_ids: unlockedIds,
+      additional_feasible_actions: Math.max(0, cfSel.length - baseSel.size)
+    };
+  }).sort((a, b) => (b.marginal_net_resilience_gain_pct - a.marginal_net_resilience_gain_pct) || (a.resource_key < b.resource_key ? -1 : 1));
+
+  return { top_node_bottlenecks: nodeAttribs.slice(0, 10), marginal_resource_counterfactuals: resCfs };
+}
+
+function renderCounterfactualResults(data) {
+  const nBody = document.getElementById('cfNodeBottlenecksBody');
+  const rBody = document.getElementById('cfResourceBottlenecksBody');
+  if (nBody) {
+    const nodes = data?.top_node_bottlenecks || [];
+    nBody.innerHTML = nodes.length === 0
+      ? '<tr><td colspan="4" class="py-3 text-center text-slate-500">All infrastructure nodes nominal.</td></tr>'
+      : nodes.slice(0, 8).map(n => `
+        <tr>
+          <td class="py-1 pr-2 font-mono text-cyan-400">#${n.fragility_rank}</td>
+          <td class="py-1 px-2 text-white font-semibold">${escapeHtml(n.asset_id)} <span class="text-slate-400">(${escapeHtml(n.sector)})</span></td>
+          <td class="py-1 px-2 font-bold text-emerald-400">+${n.single_node_resilience_uplift_pct}%</td>
+          <td class="py-1 pl-2 font-mono text-slate-300">${n.unlocked_downstream_count} (${escapeHtml((n.unlocked_downstream_ids || []).slice(0, 3).join(', ') || 'Direct only')})</td>
+        </tr>`).join('');
+  }
+  if (rBody) {
+    const resList = data?.marginal_resource_counterfactuals || [];
+    rBody.innerHTML = resList.map(r => `
+      <tr>
+        <td class="py-1 pr-2 font-mono text-white">${escapeHtml(r.label)} <span class="text-slate-500">(${r.base_limit}→${r.counterfactual_limit})</span></td>
+        <td class="py-1 px-2 font-bold ${r.marginal_net_resilience_gain_pct > 0 ? 'text-emerald-400' : 'text-slate-400'}">+${r.marginal_net_resilience_gain_pct}%</td>
+        <td class="py-1 pl-2 font-mono text-cyan-300">${escapeHtml((r.newly_unlocked_asset_ids || []).join(', ') || 'No new unlock')}</td>
+      </tr>`).join('');
+  }
+}
+
+window.runCounterfactualAdvisorUI = async function() {
+  if (useBackendAPI()) {
+    try {
+      const qs = new URLSearchParams({
+        scenario_id: state.activeScenario,
+        region: state.activeRegion,
+        strategy: state.activeStrategy,
+        time_hour: String(state.simTime),
+        cyclone_severity: state.cycloneSeverity,
+        surge_radius_km: String(parseFloat(state.cycloneSurgeKm) || 12),
+        teams: String(state.resources.teams),
+        techs: String(state.resources.techs),
+        vehicles: String(state.resources.vehicles),
+        heavy: String(state.resources.heavy),
+        pumps: String(state.resources.pumps),
+        generators: String(state.resources.generators),
+        max_shift_hours: String(state.resources.max_shift_hours || 24)
+      });
+      if (state.manualFaultIds.size > 0) qs.set('fault_ids', Array.from(state.manualFaultIds).join(','));
+      if (state.repairedIds.size > 0) qs.set('repaired_ids', Array.from(state.repairedIds).join(','));
+      const res = await fetch(`${API_BASE_URL}/optimizer/counterfactuals?${qs.toString()}`, {
+        method: 'POST',
+        headers: buildApiHeaders()
+      });
+      if (res.ok) {
+        renderCounterfactualResults(await res.json());
+        return;
+      }
+    } catch (_) {}
+  }
+  renderCounterfactualResults(computeLocalCounterfactualsJS());
+};
+
 function syncResourceInputsToState() {
   const inputs = document.querySelectorAll('.rp-input');
   if (inputs.length === 0) return;

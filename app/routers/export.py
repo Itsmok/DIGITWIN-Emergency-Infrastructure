@@ -8,9 +8,16 @@ import io
 import csv
 import html
 from datetime import datetime, timezone
+from typing import Optional
 from fastapi import APIRouter, Depends, Query, Request, Response
-from app.core.security import enforce_scope_access, get_client_ip, resolve_principal
-from app.database import db_evaluate_spatial_hazard, db_get_all_assets, db_get_all_edges, db_get_scenario, db_write_audit_log
+from app.core.security import (
+    enforce_scope_access,
+    get_client_ip,
+    normalize_scope_token,
+    parse_allowed_scopes,
+    resolve_principal,
+)
+from app.database import db_evaluate_spatial_hazard, db_get_all_assets, db_get_all_edges, db_get_gis_dataset, db_get_scenario, db_write_audit_log
 from app.core.graph_engine import CascadeSimulationEngine
 from app.core.optimizer import RecoveryOptimizer
 
@@ -64,6 +71,26 @@ def _compute_export_bundle(scenario_id: str, region: str, time_hour: int, cyclon
     return scenario_name, sim, plan
 
 
+def _resolve_export_gis_provenance(dataset_id: Optional[str], principal: dict, request: Request) -> Optional[dict]:
+    """Loads optional GIS dataset provenance while enforcing district jurisdiction scope."""
+    if not dataset_id:
+        return None
+    gis_prov = db_get_gis_dataset(dataset_id)
+    if not gis_prov:
+        return None
+    allowed = parse_allowed_scopes(principal.get("district_scope", "all"))
+    if allowed is not None:
+        dists = gis_prov.get("provenance", {}).get("districts") or []
+        if not dists or any(normalize_scope_token(d) not in allowed for d in dists):
+            enforce_scope_access(
+                principal,
+                target_district=(dists[0] if dists else "unspecified"),
+                request=request,
+                resource_id=dataset_id,
+            )
+    return gis_prov
+
+
 @router.get("/report/csv")
 def export_assets_csv(
     request: Request,
@@ -72,10 +99,12 @@ def export_assets_csv(
     time_hour: int = Query(0, ge=0, le=24, description="Simulation hour"),
     cyclone_severity: str = Query("cat4", description="Cyclone intensity"),
     surge_radius_km: float = Query(12.0, ge=0.0, le=100.0, description="Storm surge radius (km)"),
+    dataset_id: Optional[str] = Query(None, description="Optional onboarded GIS dataset provenance ID"),
     principal: dict = Depends(resolve_principal),
 ):
     """Downloads comprehensive disaster assessment and prioritized recovery report as CSV."""
     enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
+    gis_prov = _resolve_export_gis_provenance(dataset_id, principal, request)
     scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
     db_write_audit_log(
         actor_username=principal["username"],
@@ -111,6 +140,13 @@ def export_assets_csv(
         "Data Disclaimer",
         "EXPERIMENTAL DECISION-SUPPORT PROTOTYPE. All demonstration data and simulation outputs are simulated and not official government data or forecasts."
     ])
+    if gis_prov:
+        writer.writerow([
+            "Onboarded GIS Provenance",
+            _safe_csv_cell(f"{gis_prov['id']} | {gis_prov['dataset_name']} v{gis_prov['dataset_version']} | Dept={gis_prov['source_department']} | CRS={gis_prov['crs']}"),
+        ])
+    else:
+        writer.writerow(["Dataset Provenance Tier", "Synthetic [DEMO] Corridor (Bhimavaram 22 / Palakollu 10)"])
     writer.writerow([])
 
     writer.writerow(["--- SECTION 1: ASSET TELEMETRY & CASCADING FAILURE ANALYSIS ---"])
@@ -197,10 +233,12 @@ def export_report_html(
     time_hour: int = Query(0, ge=0, le=24, description="Simulation hour"),
     cyclone_severity: str = Query("cat4", description="Cyclone intensity"),
     surge_radius_km: float = Query(12.0, ge=0.0, le=100.0, description="Storm surge radius (km)"),
+    dataset_id: Optional[str] = Query(None, description="Optional onboarded GIS dataset provenance ID"),
     principal: dict = Depends(resolve_principal),
 ):
     """Renders an executive print-ready HTML disaster assessment report (suitable for Print -> PDF)."""
     enforce_scope_access(principal, target_region=region, request=request, resource_id=region)
+    gis_prov = _resolve_export_gis_provenance(dataset_id, principal, request)
     scenario_name, sim, plan = _compute_export_bundle(scenario_id, region, time_hour, cyclone_severity, surge_radius_km)
     db_write_audit_log(
         actor_username=principal["username"],
@@ -281,6 +319,10 @@ def export_report_html(
 
         <div class="p-4 rounded-xl bg-rose-950/30 border border-rose-800/50 text-xs text-rose-300">
             <strong>OFFICIAL EVALUATION DISCLAIMER:</strong> This application is an experimental decision-support prototype developed for technical demonstration. Demonstration data and simulation outputs are not official government data, operational disaster forecasts or emergency instructions. All results require validation before real-world use.
+        </div>
+
+        <div class="p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 font-mono">
+            <strong>PROVENANCE:</strong> {e(f"{gis_prov['id']} | {gis_prov['dataset_name']} v{gis_prov['dataset_version']} | Dept={gis_prov['source_department']} | CRS={gis_prov['crs']}") if gis_prov else "Synthetic [DEMO] Corridor (Bhimavaram 22 / Palakollu 10)"}
         </div>
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">

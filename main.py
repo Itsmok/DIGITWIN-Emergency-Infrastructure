@@ -119,6 +119,57 @@ def health_check():
         "database": db_diag,
     }
 
+
+@app.get("/api/health/live", tags=["Health"])
+def health_liveness():
+    """Lightweight liveness probe (process alive and serving HTTP)."""
+    return {"status": "alive", "version": settings.VERSION}
+
+
+@app.get("/api/health/ready", tags=["Health"])
+def health_readiness():
+    """
+    Fail-closed readiness probe verifying database connectivity and shared Redis health
+    when strict mode or Redis coordination is configured (Roadmap T5.2).
+    """
+    reasons = []
+    db_ok = False
+    db_diag: dict = {}
+    try:
+        db_diag = db_get_health_diagnostics()
+        db_ok = True
+    except Exception as exc:
+        reasons.append(f"database_unavailable:{type(exc).__name__}")
+
+    redis_required = settings.AUTH_MODE == "strict" and (settings.WORKERS > 1 or settings.REQUIRE_REDIS_IN_STRICT)
+    redis_ok = True
+    if redis_required or shared_store.is_enabled():
+        try:
+            redis_ok = bool(shared_store.ping())
+            if not redis_ok:
+                reasons.append("redis_ping_failed")
+        except Exception as exc:
+            redis_ok = False
+            reasons.append(f"redis_unavailable:{type(exc).__name__}")
+
+    if not db_ok or (redis_required and not redis_ok):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "database_ready": db_ok,
+                "redis_ready": redis_ok,
+                "reasons": reasons,
+            },
+        )
+
+    return {
+        "status": "ready",
+        "database_ready": True,
+        "redis_ready": redis_ok,
+        "database": db_diag,
+    }
+
 # Static file serving: Check if static/ exists, otherwise serve root
 current_dir = os.path.dirname(os.path.abspath(__file__))
 static_dir = os.path.join(current_dir, "static") if os.path.exists(os.path.join(current_dir, "static")) else current_dir
