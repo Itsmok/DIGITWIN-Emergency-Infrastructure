@@ -90,6 +90,8 @@ jobs:
       - name: Build Phase 2 container & boot Compose stack
         run: |
           set -euo pipefail
+          sudo ss -tulpn | grep -E ':(80|443)\b' || true
+          for svc in nginx apache2 haproxy caddy traefik; do sudo systemctl stop "$svc" 2>/dev/null || true; done
           docker compose config -q
           docker compose build --no-cache digitwin
           docker compose up -d
