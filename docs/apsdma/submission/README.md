@@ -11,6 +11,7 @@
 
 ## Executive Presentation & Formal Proposal Deliverables
 
+- **Overnight Autonomous Final Delivery Report (Verified Live):** [`OVERNIGHT_FINAL_DELIVERY_REPORT.md`](./OVERNIGHT_FINAL_DELIVERY_REPORT.md)
 - **Formal APSDMA Technical Proposal (PDF, 7 pages):** [`DIGITWIN_APSDMA_Technical_Proposal.pdf`](./DIGITWIN_APSDMA_Technical_Proposal.pdf)
 - **Executive Government Briefing Deck (PPTX, 12 slides):** [`DIGITWIN_APSDMA_Executive_Presentation.pptx`](./DIGITWIN_APSDMA_Executive_Presentation.pptx)
 
