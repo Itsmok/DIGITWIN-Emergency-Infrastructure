@@ -1501,12 +1501,21 @@ function evaluateScenarioSnapshot(timeHour, customConfig = null) {
   return { assets: simAssets, edges: simEdges };
 }
 
+async function fetchWithRetryOnce(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (err) {
+    await new Promise(resolve => setTimeout(resolve, 350));
+    return await fetch(url, options);
+  }
+}
+
 async function fetchSimulationState() {
   const descEl = document.getElementById('scenarioDescriptionBanner');
 
   if (state.apiAvailable) {
     try {
-      const res = await fetch(`${API_PREFIX}/simulation/run`, {
+      const res = await fetchWithRetryOnce(`${API_PREFIX}/simulation/run`, {
         method: 'POST',
         headers: getApiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -1537,8 +1546,17 @@ async function fetchSimulationState() {
         return;
       }
     } catch (e) {
-      console.warn('Backend API unreachable; switching seamlessly to internal deterministic simulation engine.', e);
-      state.apiAvailable = false;
+      let healthAlive = false;
+      try {
+        const h = await fetch(`${API_ORIGIN}/api/health`);
+        healthAlive = h.ok;
+      } catch (_) {}
+      if (!healthAlive) {
+        console.warn('Backend API unreachable; switching seamlessly to internal deterministic simulation engine.', e);
+        state.apiAvailable = false;
+      } else {
+        console.warn('Transient simulation connection drop; retaining API mode and evaluating local snapshot.', e);
+      }
     }
   }
 
@@ -1590,7 +1608,7 @@ async function fetchOptimizationPlan() {
       const faultParam = encodeURIComponent(Array.from(state.manualFaultIds).join(','));
       const repParam = encodeURIComponent(Array.from(state.repairedIds).join(','));
       const r = state.resources;
-      const res = await fetch(
+      const res = await fetchWithRetryOnce(
         `${API_PREFIX}/optimizer/solve?scenario_id=${state.activeScenario}&region=${state.activeRegion}&strategy=${state.activeStrategy}&time_hour=${state.simTime}&cyclone_severity=${state.cycloneSeverity}&surge_radius_km=${state.cycloneSurgeKm}&teams=${r.teams}&techs=${r.techs}&vehicles=${r.vehicles}&heavy=${r.heavy}&pumps=${r.pumps}&generators=${r.generators}&max_shift_hours=${r.max_shift_hours}&fault_ids=${faultParam}&repaired_ids=${repParam}`,
         { method: 'POST', headers: getApiHeaders() }
       );
@@ -2444,17 +2462,20 @@ function updateTopMetrics(apiData = null) {
   }
 
   if (hospEl) {
+    const medAssets = activeRegionAssets.filter(a => a.sector === 'MED');
+    const medDown = medAssets.filter(a => a.status === 'disrupted').length;
+    const medBackup = medAssets.filter(a => a.status === 'at_risk' || a.status === 'degraded').length;
     if (!apexHospital) {
       hospEl.textContent = 'No Assets in Scope';
       hospEl.className = 'text-xs font-bold text-slate-400';
     } else if (apexHospital.status === 'disrupted') {
-      hospEl.textContent = 'ICU / Trauma Beds Blacked Out';
+      hospEl.textContent = `${disrupted} Assets Down (${medDown}/${medAssets.length} Med Blackout)`;
       hospEl.className = 'text-xs font-bold text-rose-400 animate-pulse';
     } else if (apexHospital.status === 'at_risk' || apexHospital.status === 'degraded') {
-      hospEl.textContent = `Running on Backup / Degraded (${apexHospital.backup_hours_left || 0}h left)`;
+      hospEl.textContent = `${atRisk + disrupted} At Risk (${medBackup}/${medAssets.length} Med Backup, ${apexHospital.backup_hours_left || 0}h left)`;
       hospEl.className = 'text-xs font-bold text-amber-400';
     } else {
-      hospEl.textContent = 'All Trauma Centers Protected';
+      hospEl.textContent = `0 Med Depleted (${medAssets.length}/${medAssets.length} Protected)`;
       hospEl.className = 'text-xs font-bold text-emerald-400';
     }
   }
@@ -3436,7 +3457,7 @@ function renderSensitivityResults(data) {
           <td class="py-1.5 px-2 font-bold ${a.selection_frequency_pct >= 80 ? 'text-emerald-400' : 'text-amber-300'}">${a.selection_frequency_pct}%</td>
           <td class="py-1.5 px-2 font-mono text-cyan-300">${a.selection_stability_index}</td>
           <td class="py-1.5 px-2 font-mono text-slate-300">#${a.rank_min ?? '-'} – #${a.rank_max ?? '-'}</td>
-          <td class="py-1.5 pl-2">${a.always_critical ? '<span class="text-rose-400 font-semibold">Always Critical</span>' : '<span class="text-slate-400">Variable</span>'}</td>
+          <td class="py-1.5 pl-2">${a.selection_frequency_pct >= 99.9 ? '<span class="text-emerald-400 font-semibold">Selected Every Run</span>' : (a.selection_frequency_pct === 0 ? `<span class="text-rose-400 font-semibold">${a.always_critical ? 'Critical &bull; 0% Selected' : 'Not Selected (0%)'}</span>` : `<span class="text-amber-300 font-semibold">Priority Shifts (${a.selection_frequency_pct}%)</span>`)}</td>
         </tr>`).join('');
   }
 
@@ -3650,6 +3671,46 @@ window.downloadReport = function(format = 'csv') {
     document.body.removeChild(link);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast('Incident Assessment Report downloaded as CSV.', 'success');
+  } else if (format === 'html') {
+    const region = state.activeRegion;
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    if (state.apiAvailable && state.customIncidents.length === 0) {
+      const reportUrl = `${API_PREFIX}/export/report/html?scenario_id=${encodeURIComponent(state.activeScenario)}&region=${encodeURIComponent(region)}&time_hour=${state.simTime}&cyclone_severity=${encodeURIComponent(state.cycloneSeverity)}&surge_radius_km=${state.cycloneSurgeKm}`;
+      fetch(reportUrl, { headers: getApiHeaders() })
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.blob();
+        })
+        .then(blob => {
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objUrl;
+          a.download = `DIGITWIN_Assessment_${region}_${timestamp}.html`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(objUrl);
+          showToast('Downloaded server-generated HTML assessment report.', 'success');
+        })
+        .catch(() => {
+          window.open(reportUrl, '_blank');
+        });
+      return;
+    }
+    const previewEl = document.getElementById('reportModalPreview');
+    if (previewEl) {
+      const htmlDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>DIGITWIN Assessment Report</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0a0f1d;color:#e2e8f0;padding:24px;}</style></head><body>${previewEl.innerHTML}</body></html>`;
+      const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8;' });
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `DIGITWIN_Assessment_${region}_${timestamp}.html`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objUrl);
+      showToast('Downloaded client-generated HTML assessment report.', 'success');
+    }
   } else if (format === 'pdf') {
     if (state.apiAvailable && state.customIncidents.length === 0) {
       const reportUrl = `${API_PREFIX}/export/report/html?scenario_id=${encodeURIComponent(state.activeScenario)}&region=${encodeURIComponent(state.activeRegion)}&time_hour=${state.simTime}&cyclone_severity=${encodeURIComponent(state.cycloneSeverity)}&surge_radius_km=${state.cycloneSurgeKm}`;

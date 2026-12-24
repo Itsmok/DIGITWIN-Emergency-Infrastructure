@@ -1178,7 +1178,7 @@
     </main>
 
     <!-- RIGHT INSPECTOR DRAWER -->
-    <aside id="telemetryDrawer" class="fixed right-0 top-16 bottom-0 z-[800] md:static w-80 max-w-[90vw] bg-[#070b14] border-l border-white/10 hidden md:flex flex-col shrink-0 overflow-y-auto shadow-2xl md:shadow-none">
+    <aside id="telemetryDrawer" class="fixed right-0 top-16 bottom-0 z-[1150] md:static w-80 max-w-[90vw] bg-[#070b14] border-l border-white/10 hidden md:flex flex-col shrink-0 overflow-y-auto shadow-2xl md:shadow-none">
       <div class="p-3 border-b border-white/5 flex items-center justify-between text-xs">
         <span class="font-mono uppercase tracking-wider text-cyan-400 font-bold flex items-center gap-1.5">
           <i data-lucide="sliders" class="w-3.5 h-3.5"></i> Simulated Telemetry
@@ -1254,7 +1254,7 @@
   </div>
 
   <!-- TOAST NOTIFICATION CONTAINER -->
-  <div id="toastContainer" class="fixed top-20 right-4 z-[999999] flex flex-col gap-3 pointer-events-none max-w-sm"></div>
+  <div id="toastContainer" class="fixed bottom-16 right-4 md:bottom-5 md:left-1/2 md:-translate-x-1/2 md:right-auto z-[999999] flex flex-col gap-2 pointer-events-none max-w-sm"></div>
 
   <!-- APPLICATION SCRIPTS -->
   <script src="js/app.js"></script>
@@ -1502,10 +1502,15 @@
       </div>
 
       <!-- Modal Footer -->
-      <div class="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs">
-        <button onclick="exportIncidentReport('csv')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-400 font-bold border border-slate-700 flex items-center gap-1.5 transition">
-          <i data-lucide="download" class="w-4 h-4"></i> Export CSV
-        </button>
+      <div class="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs gap-2 flex-wrap">
+        <div class="flex items-center gap-2">
+          <button onclick="exportIncidentReport('csv')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-400 font-bold border border-slate-700 flex items-center gap-1.5 transition">
+            <i data-lucide="download" class="w-4 h-4"></i> Export CSV
+          </button>
+          <button onclick="exportIncidentReport('html')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold border border-slate-700 flex items-center gap-1.5 transition">
+            <i data-lucide="file-code" class="w-4 h-4"></i> Export HTML
+          </button>
+        </div>
         <div class="flex items-center gap-2">
           <button onclick="exportIncidentReport('pdf')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 flex items-center gap-1.5 transition">
             <i data-lucide="printer" class="w-4 h-4"></i> Print / PDF
